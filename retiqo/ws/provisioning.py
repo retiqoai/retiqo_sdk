@@ -15,8 +15,8 @@ async def provision_device(server_url: str, app_id: str, device_id: str) -> Tupl
     Provision a device and return (device_address, private_key)
 
     The host only accepts devices (agents) created in advance: create the agent in the
-    RetiQo portal, in the application `app_id`, with status Pending, and pass its ID as
-    `device_id`. Provisioning activates it; an unknown or already-active ID is rejected.
+    RetiQo portal, in the application `app_id`, and create an enrollment token on its page. Pass
+    that token as `device_id`. It works once, for 7 days; the agent's ID alone is rejected.
     Provision each agent once and store the returned key; reconnect with it afterwards.
 
     The key pair is generated locally. Only public values are sent to the host: the address and
@@ -28,7 +28,7 @@ async def provision_device(server_url: str, app_id: str, device_id: str) -> Tupl
     Args:
         server_url: WebSocket server URL (e.g., "ws://localhost:8080/ws")
         app_id: Application ID (the application must be deployed to this host)
-        device_id: ID of an agent created in the portal with status Pending
+        device_id: The agent's enrollment token from the portal, ``<agent id>.<secret>``. It works once.
         
     Returns:
         Tuple of (device_address_hex, private_key_bytes)

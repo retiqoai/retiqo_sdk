@@ -52,7 +52,7 @@ reviewing agents, and coding agents in one repository.
 | **Actor** | An agent taking part in an execution. You implement `ActorSurrogate` to receive callbacks from RetiQo. |
 | **Objects and attributes** | Shared, persistent records. Actors publish and subscribe to object classes, register instances, and update attributes. |
 | **Ownership** | Only the owner of an attribute can update it. Actors request, hand over and release ownership through the host. |
-| **Leases** | Scoped, expiring authority. An actor asks the host with `request_lease`; the host issues it only when the application's predicate holds. `use_lease` spends it, `revoke_lease` gives it up early, and any actor in the execution can check it with `verify_lease`. |
+| **Leases** | Scoped, expiring authority. An actor asks the host with `request_lease`; the host issues it only when the application's predicate holds. `use_lease` spends it, `revoke_lease` gives it up early, and any actor in the execution can check it with `verify_lease`. Someone outside RetiQo can check a lease's token with [`retiqo/verify.py`](retiqo/verify.py). |
 | **Interactions** | One-off events between actors, such as a request, a review, or an approval. |
 | **Consensus points** | Checkpoints where participating actors agree on the current state and sign it. |
 | **Save and restore** | Snapshot an execution's state under a label and restore it later. |
@@ -72,8 +72,9 @@ Each agent is provisioned once. Provisioning gives it an address and a private k
 then uses to connect.
 
 > **The host only accepts agents that were created in advance.** Create each agent in the
-> RetiQo portal first (*Agents → New Agent*, in your application, status **Pending**) and pass
-> its ID to `provision_device`. The application must also be deployed to the instance host
+> RetiQo portal first (*Agents → New Agent*, in your application), create an
+> enrollment token on its page, and pass the token to `provision_device` as the device ID. A token works
+> once, within 7 days. The application must also be deployed to the instance host
 > you connect to. See [QUICK_START.md](QUICK_START.md).
 
 ```python
@@ -98,8 +99,8 @@ class ReviewAgent(ActorSurrogate):
 
 async def main():
     # 1. Provision the agent (once) and keep the address and key somewhere safe.
-    #    "your-agent-id" must be an agent created in the portal with status Pending.
-    address, private_key = await provision_device(SERVER_URL, app_id="your-app-id", device_id="your-agent-id")
+    #    The token comes from the agent's page in the portal and works once.
+    address, private_key = await provision_device(SERVER_URL, app_id="your-app-id", device_id="your-enrollment-token")
 
     # 2. Connect to RetiQo infrastructure.
     transport = WebSocketTransportProvider(SERVER_URL, address, private_key)

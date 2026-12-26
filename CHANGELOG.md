@@ -2,6 +2,23 @@
 
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- **Checking a lease from outside RetiQo:** leases now carry a `token`, signed by the host with
+  ML-DSA-65 (FIPS 204, post-quantum). `retiqo.verify` checks one with nothing but the host's issuer URL:
+  as a function (`verify_lease`), from a shell (`python -m retiqo.verify`), or as a single copied file. It
+  needs `cryptography` 48 or later: `pip install "retiqo[verify]"`.
+
+### Changed
+
+- **Agents are activated with a one-time enrollment token.** The host no longer accepts an agent's ID alone. Create
+  the token on the agent's page in the portal and pass it to `provision_device` as `device_id`. No code changes, and
+  agents that are already active keep working.
+- Lease use counts and revocations survive a host restart. `verify_lease` reports `untracked` only for leases
+  issued before the host recorded them.
+
 ## 0.2.0
 
 ### Added

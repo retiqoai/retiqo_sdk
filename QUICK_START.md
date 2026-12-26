@@ -14,9 +14,10 @@ pip install retiqo
 ## 2. Provision the agent
 
 > **The host only accepts agents that were created in advance.** Before provisioning, create
-> the agent in the RetiQo portal (*Agents → New Agent*) in your application, with status
-> **Pending**, and use its ID as `device_id` below. Provisioning an ID the host doesn't know,
-> or one that is already active, fails. The application must also be deployed to the
+> the agent in the RetiQo portal (*Agents → New Agent*) in your application. Then create an
+> **enrollment token** on the agent's page and use it as `device_id` below. The token is the
+> agent's ID plus a secret (`<agent-id>.<secret>`). It is shown once and works once, within
+> 7 days; an ID without the secret is refused. The application must also be deployed to the
 > instance host you connect to (an *App Deployment* in the portal).
 
 Provisioning activates the agent: it generates its own key pair, registers its address with
@@ -36,7 +37,7 @@ from retiqo import provision_device
 address, private_key = await provision_device(
     "ws://localhost:8080/ws",   # your RetiQo instance host
     app_id="your-app-id",
-    device_id="your-agent-id",
+    device_id="your-enrollment-token",
 )
 ```
 
@@ -159,6 +160,32 @@ else:
 ```
 
 `revoke_lease(lease["id"], reason)` gives an unused lease up early.
+
+### When someone outside RetiQo carries out the action
+
+A supplier's API or a payment service can check the lease itself, without a RetiQo account. Send it
+`lease["token"]` over an encrypted connection, and call `use_lease` after it has accepted, not before. Give it
+your host's issuer URL once, separately; it is on every lease in the portal. On its side:
+
+```bash
+pip install "retiqo[verify]"      # or copy retiqo/verify.py, which needs only cryptography>=48
+```
+
+```python
+from retiqo.verify import verify_lease, LeaseRejected
+
+try:
+    lease = verify_lease(token, issuer="https://gateway.retiqo.ai/<host id>",
+                         intent="pay_vendor", scope="decision-42", live=True)
+except LeaseRejected as e:
+    print(f"Refused: {e}")
+else:
+    print(f"{lease.principal_name} (name not verified) allows {lease.intent} until {lease.expires_at}")
+```
+
+With `live=True` it also asks the host whether the lease was used or revoked. The checker has to remember the
+`lease.id` values it accepted until they expire, and accept each at most `lease.max_uses` times. The token proves
+what was authorized, not who presents it.
 
 If the scope has to say more, or the rule looks at several classes, use JSON and name the objects by
 class: `{"amount": "15000", "bind": {"Decision": "decision-42", "Budget": "q3"}}`. The scope can stay

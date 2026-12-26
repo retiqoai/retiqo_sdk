@@ -543,9 +543,9 @@ class RTISurrogate(ABC):
 
     async def verify_lease(self, lease_id: str) -> str:
         """The host's record of a lease, as JSON: the lease's fields plus ``status`` (valid, used,
-        expired, revoked; untracked when the host issued it but no longer tracks its use, after a
-        restart; unknown when it never issued it to this execution), ``uses``, ``max_uses``,
-        ``used_by``, ``used_at`` and ``revoked_reason``. Any member may ask."""
+        expired, revoked; untracked when the host issued it before it recorded uses; unknown when it
+        never issued it to this execution), ``uses``, ``max_uses``, ``used_by``, ``used_at`` and
+        ``revoked_reason``. Any member may ask. The lease's token is only for its holder and is not included."""
         raise UnimplementedService("verify_lease is not supported by this client")
 
     # Actor directory: who is in the caller's execution, as the host knows it. Each entry is an
