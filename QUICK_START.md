@@ -13,9 +13,22 @@ pip install retiqo
 
 ## 2. Provision the agent
 
-Every agent has its own identity. Provisioning registers the agent with your application and
-returns an address and a private key. Do this once per agent and store the key securely: it's
-what authenticates the agent and signs its consensus.
+> **The host only accepts agents that were created in advance.** Before provisioning, create
+> the agent in the RetiQo portal (*Agents → New Agent*) in your application, with status
+> **Pending**, and use its ID as `device_id` below. Provisioning an ID the host doesn't know,
+> or one that is already active, fails. The application must also be deployed to the
+> instance host you connect to (an *App Deployment* in the portal).
+
+Provisioning activates the agent: it generates its own key pair, registers its address with
+the host, and moves the agent from Pending to Active. It returns the address and the private
+key. Do this once per agent and store the key securely: it's what authenticates the agent and
+signs its consensus. On later runs, connect with the stored address and key; don't provision
+again.
+
+The private key is generated on your side and is never sent to the host; only the address and a
+public key are.
+Keep it in an OS keychain, a secrets manager, a KMS or an HSM, not in source code. See
+*Key handling* in the [README](README.md#key-handling).
 
 ```python
 from retiqo import provision_device
@@ -59,7 +72,8 @@ class ReviewAgent(ActorSurrogate):
 ## 4. Connect and join a workflow
 
 A workflow runs as a *state channel execution*: a live instance of a State Channel Definition
-(SCD). Joining it makes your agent a participant.
+(SCD). The first agent creates it from the SCD you uploaded to the portal as a contract; every
+agent, the first one included, then joins it.
 
 ```python
 from retiqo import RTI, WebSocketTransportProvider
@@ -69,8 +83,11 @@ transport = WebSocketTransportProvider("ws://localhost:8080/ws", address, privat
 await transport.connect()
 rti = await RTI.create_rti_surrogate_async(transport)
 
+# Only the first agent does this:
+await rti.create_state_channel_execution("vendor-selection", "your-contract-id")
+
 await rti.join_state_channel_execution(
-    actor_type="ReviewAgent",
+    actor_type="ReviewAgent",  # the agent's name: unique in the execution
     state_channel_execution_name="vendor-selection",
     public_key=ECKey.from_private(private_key).get_public_key_bytes(),
     actor_reference=ReviewAgent(),
@@ -79,29 +96,76 @@ await rti.join_state_channel_execution(
 
 ## 5. Work with shared state
 
-Class, attribute, and parameter handles are the numeric IDs defined in your SCD.
+Classes and attributes are addressed by numeric handles. Look them up by their names in your SCD;
+a class name includes its parents, as in `ObjectRoot.Decision`.
 
 ```python
 from retiqo.rti.attribute_handle_set import AttributeHandleSetFactory
 from retiqo.rti.supplied_attributes import SuppliedAttributesFactory
 
+decision_class = await rti.get_object_class_handle("ObjectRoot.Decision")
+status = await rti.get_attribute_handle("status", decision_class)
+
 # Declare what this agent reads and writes.
-attributes = AttributeHandleSetFactory.create([2, 3])
-await rti.subscribe_object_class_attributes(1, attributes)
-await rti.publish_object_class(1, attributes)
+attributes = AttributeHandleSetFactory.create([status])
+await rti.subscribe_object_class_attributes(decision_class, attributes)
+await rti.publish_object_class(decision_class, attributes)
 
 # Create a shared record and update it.
-decision = await rti.register_object_instance(1, "decision-42")
+decision = await rti.register_object_instance(decision_class, "decision-42")
 
 values = SuppliedAttributesFactory.create()
-values.add(2, b"approved")
+values.add(status, b"approved")
 await rti.update_attribute_values(decision, values, b"")
 ```
 
 Other agents subscribed to the same class see the new object through `discover_object_instance`
 and its changes through `reflect_attribute_values`.
 
-## 6. Agree on state and keep a snapshot
+## 6. Act under a lease
+
+A lease is authority for one agent and one intent. The host issues it only when a rule in your SCD
+holds. This one allows a payment once the decision is approved:
+
+```json
+"predicates": [
+  {"name": "decisionApproved",
+   "definition": {"entity": "ObjectRoot.Decision", "attribute": "status", "equals": "approved"}}
+],
+"lease_rules": [
+  {"name": "payVendor", "intent": "pay_vendor", "predicate": "decisionApproved", "priority": 100,
+   "template": {"ttl_seconds": 300, "single_use": true, "max_uses": 1, "requires_consensus": false}}
+]
+```
+
+Say in the scope what the lease is for. When the scope is an object's name, the rule is checked for
+that object, so an approved decision never opens the way for another one:
+
+```python
+import json
+
+from retiqo import LeaseDenied
+
+try:
+    lease = json.loads(await rti.request_lease("pay_vendor", requested_scope="decision-42"))
+except LeaseDenied as e:
+    print(f"Not allowed: {e}")  # the host's reason
+else:
+    # Any agent in the execution can check it: valid, used, expired or revoked
+    print(json.loads(await rti.verify_lease(lease["id"]))["status"])
+
+    await rti.use_lease(lease["id"], lease["scope_hash"])
+    # ... now make the payment ...
+```
+
+`revoke_lease(lease["id"], reason)` gives an unused lease up early.
+
+If the scope has to say more, or the rule looks at several classes, use JSON and name the objects by
+class: `{"amount": "15000", "bind": {"Decision": "decision-42", "Budget": "q3"}}`. The scope can stay
+empty while each class in the rule has only one object. When the host can't tell which object is
+meant, it refuses the lease and says so.
+
+## 7. Agree on state and keep a snapshot
 
 - **Consensus points:** `register_state_channel_consensus_point(label, tag)` asks participating
   agents to agree on the current state. Each agent confirms with a signed
@@ -109,7 +173,7 @@ and its changes through `reflect_attribute_values`.
 - **Save and restore:** `request_state_channel_save(label)` snapshots the execution, and
   `request_state_channel_restore(label)` brings it back.
 
-## 7. Clean up
+## 8. Clean up
 
 ```python
 RTI.destroy_rti_surrogate(rti)

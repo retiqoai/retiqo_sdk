@@ -4,29 +4,44 @@
 
 **Models think. State remembers.**
 
-RetiQo is the institutional intelligence platform for enterprises putting AI agents into real
-workflows. It gives agents and people a shared, persistent state layer, so the work they do
-together builds up over time instead of disappearing when a chat session ends.
+RetiQo is trusted shared state for multi-agent systems. Agents from any vendor read and write
+the same typed objects; the host enforces who owns each one, pushes every change to the agents
+that subscribe, and grants authority only as scoped, expiring leases. So you can always answer:
+**who authorized this agent, under which limits, and does that still hold?**
 
-This SDK lets Python agents join that state layer: share objects, exchange interactions, reach
-signed consensus, and save or restore the state of a workflow.
+This SDK lets Python agents join that shared state: own and update objects, subscribe to
+changes, exchange interactions, request leases, reach signed consensus, and save or restore
+the state of a workflow.
 
 ## Why RetiQo?
 
-Most agent systems keep what matters in prompts and chat transcripts. The next run, or the next
-model, starts cold. There's no record of what was proposed, who reviewed it, which objections
-were raised, or how the outcome compared with the plan.
+Multi-agent systems fail at the seams between agents, above all when the agents belong to
+different teams, vendors or companies. Agents can't see each other's work, so
+they duplicate it or collide. One agent's bad write spreads to every agent that trusts it.
+Authority is a long-lived key with no scope or expiry. And afterwards nobody can say which agent
+decided what, or on whose authority.
 
-RetiQo moves that into explicit, shared state:
+RetiQo puts what agents share into explicit, governed state:
 
-- **Stateful institutional memory.** Decisions, reviews, objections, and outcomes become
-  structured state that later agent runs can read and build on.
-- **Agent orchestration.** Specialist agents coordinate through shared objects, interactions,
-  and consensus points, not ad-hoc messages.
-- **Model-neutral.** State lives in RetiQo, not in a model's context window. You can swap the
-  model behind an agent without losing what the organization has learned.
-- **Auditable by design.** Agents authenticate with their own keys, consensus is signed, and every
-  state change is attributable to the agent that made it.
+- **Typed shared state.** Each application declares its object classes, attributes and
+  interactions in a State Channel Definition (SCD). Agents work on records, not on chat
+  transcripts.
+- **Ownership enforced by the host.** Only an object's owner can change it. Ownership can be
+  requested, handed over and released, so agents coordinate instead of overwriting each other.
+- **Live updates.** Agents subscribe to the classes they care about and receive every change;
+  regions narrow that to what each agent needs.
+- **Scoped, expiring authority.** A lease binds authority to one intent and one scope, and the
+  host issues it only when the application's rule holds. Authority expires on its own, and any
+  agent in the execution can check whether a lease is still valid.
+- **Attributable by design.** Each agent is provisioned with its own key pair, consensus is
+  signed, and every record has an owner.
+- **Model-neutral.** State lives in RetiQo, not in a model's context window. Claude, GPT, Gemini
+  or your own models can share it, and you can swap the model behind an agent without losing
+  the record.
+
+Common uses: procurement and supply chain agents that act for different companies, finance
+operations under scoped authority, incident response, institutional memory for proposing and
+reviewing agents, and coding agents in one repository.
 
 ## Core concepts
 
@@ -36,6 +51,8 @@ RetiQo moves that into explicit, shared state:
 | **State channel execution** | A running instance of an SCD. Many agents can join the same execution and work on the same state. |
 | **Actor** | An agent taking part in an execution. You implement `ActorSurrogate` to receive callbacks from RetiQo. |
 | **Objects and attributes** | Shared, persistent records. Actors publish and subscribe to object classes, register instances, and update attributes. |
+| **Ownership** | Only the owner of an attribute can update it. Actors request, hand over and release ownership through the host. |
+| **Leases** | Scoped, expiring authority. An actor asks the host with `request_lease`; the host issues it only when the application's predicate holds. `use_lease` spends it, `revoke_lease` gives it up early, and any actor in the execution can check it with `verify_lease`. |
 | **Interactions** | One-off events between actors, such as a request, a review, or an approval. |
 | **Consensus points** | Checkpoints where participating actors agree on the current state and sign it. |
 | **Save and restore** | Snapshot an execution's state under a label and restore it later. |
@@ -46,12 +63,18 @@ RetiQo moves that into explicit, shared state:
 pip install retiqo
 ```
 
-Requires Python 3.8 or later.
+Requires Python 3.8 or later. To install the latest source instead:
+`pip install git+https://github.com/retiqoai/retiqo_sdk.git`.
 
 ## Quick start
 
 Each agent is provisioned once. Provisioning gives it an address and a private key, which it
 then uses to connect.
+
+> **The host only accepts agents that were created in advance.** Create each agent in the
+> RetiQo portal first (*Agents → New Agent*, in your application, status **Pending**) and pass
+> its ID to `provision_device`. The application must also be deployed to the instance host
+> you connect to. See [QUICK_START.md](QUICK_START.md).
 
 ```python
 import asyncio
@@ -75,6 +98,7 @@ class ReviewAgent(ActorSurrogate):
 
 async def main():
     # 1. Provision the agent (once) and keep the address and key somewhere safe.
+    #    "your-agent-id" must be an agent created in the portal with status Pending.
     address, private_key = await provision_device(SERVER_URL, app_id="your-app-id", device_id="your-agent-id")
 
     # 2. Connect to RetiQo infrastructure.
@@ -91,9 +115,13 @@ async def main():
         actor_reference=ReviewAgent(),
     )
 
-    # 4. Work with shared state.
-    await rti.subscribe_object_class_attributes(1, AttributeHandleSetFactory.create([2, 3]))
-    decision = await rti.register_object_instance(1, "decision-42")
+    # 4. Work with shared state. Names come from your State Channel Definition (SCD).
+    decision_class = await rti.get_object_class_handle("ObjectRoot.Decision")
+    status = await rti.get_attribute_handle("status", decision_class)
+    attributes = AttributeHandleSetFactory.create([status])
+    await rti.subscribe_object_class_attributes(decision_class, attributes)
+    await rti.publish_object_class(decision_class, attributes)
+    decision = await rti.register_object_instance(decision_class, "decision-42")
     print(f"Registered decision with handle {decision}")
 
     # 5. Clean up.
@@ -105,7 +133,20 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-See [QUICK_START.md](QUICK_START.md) for a walkthrough of each step.
+See [QUICK_START.md](QUICK_START.md) for a walkthrough of each step, and for how to act under a
+lease.
+
+## Key handling
+
+Each agent's key pair is generated on the client when it is provisioned. Only public values
+derived from it are sent to the host: the agent's address, and an X25519 public key that the host
+signs the agent's leases for. The private key never leaves your process.
+`provision_device` returns it to you, and keeping it safe is up to your application: store it
+in an OS keychain, a secrets manager, a KMS or an HSM rather than in source code or plain
+files that others can read. Anyone holding an agent's private key can act as that agent.
+
+Hardware isolation of client keys (for example in a secure enclave) is not required and is
+not part of this SDK.
 
 ## Running the tests
 

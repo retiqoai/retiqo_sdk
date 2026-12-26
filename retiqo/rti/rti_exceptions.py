@@ -79,4 +79,6 @@ class RTIExceptions:
     Exception_TooManyActors = 79
     Exception_UnableToPerformSave = 80
     Exception_UnimplementedService = 81
+    Exception_LeaseDenied = 82
+    Exception_ActorNotKnown = 83
 

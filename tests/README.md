@@ -11,3 +11,6 @@ pytest -v
 
 - `test_rti_basic.py`: `ActorSurrogate` callbacks, `AttributeHandleSet` and `SuppliedAttributes`
 - `test_crypto.py`: ECDSA signing, verification and tamper detection
+- `test_provisioning.py`: provisioning, against a local WebSocket server
+- `test_leases.py`: requesting, using, revoking and checking leases
+- `test_nonce.py`: replay protection

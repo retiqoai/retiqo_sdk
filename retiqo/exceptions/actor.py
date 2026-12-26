@@ -20,3 +20,6 @@ class ActorOwnsAttributes(RTIException):
 class ActorInternalError(RTIException):
     """Internal actor error"""
 
+
+class ActorNotKnown(RTIException):
+    """No actor with that handle has joined the caller's execution (or it has left)"""

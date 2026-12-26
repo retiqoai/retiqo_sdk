@@ -17,6 +17,7 @@ from retiqo.exceptions.actor import (
     ActorAlreadyExecutionMember,
     ActorOwnsAttributes,
     ActorInternalError,
+    ActorNotKnown,
 )
 from retiqo.exceptions.object_management import (
     ObjectNotKnown,
@@ -84,6 +85,7 @@ from retiqo.exceptions.other import (
     UnimplementedService,
     AsynchronousDeliveryAlreadyEnabled,
     AsynchronousDeliveryAlreadyDisabled,
+    LeaseDenied,
 )
 
 __all__ = [
@@ -102,6 +104,7 @@ __all__ = [
     "ActorAlreadyExecutionMember",
     "ActorOwnsAttributes",
     "ActorInternalError",
+    "ActorNotKnown",
     # Object Management
     "ObjectNotKnown",
     "ObjectAlreadyRegistered",
@@ -161,5 +164,6 @@ __all__ = [
     "UnimplementedService",
     "AsynchronousDeliveryAlreadyEnabled",
     "AsynchronousDeliveryAlreadyDisabled",
+    "LeaseDenied",
 ]
 

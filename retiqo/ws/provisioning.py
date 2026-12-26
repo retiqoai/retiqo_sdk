@@ -13,15 +13,22 @@ from retiqo.ws.message import ProvisioningRequest, ProvisioningResult
 async def provision_device(server_url: str, app_id: str, device_id: str) -> Tuple[str, bytes]:
     """
     Provision a device and return (device_address, private_key)
-    
-    Device generates its own private key and sends the public key (address) to the host.
-    Device also generates sealed secret in its enclave and sends it to the host.
-    The host stores the address and sealed secret and returns the address in the response.
+
+    The host only accepts devices (agents) created in advance: create the agent in the
+    RetiQo portal, in the application `app_id`, with status Pending, and pass its ID as
+    `device_id`. Provisioning activates it; an unknown or already-active ID is rejected.
+    Provision each agent once and store the returned key; reconnect with it afterwards.
+
+    The key pair is generated locally. Only public values are sent to the host: the address and
+    an X25519 public key, both derived from the key pair. The host signs the agent's leases for
+    the X25519 key. The private key never leaves this process: it is returned to the caller,
+    who is responsible for storing it securely (for example in an OS keychain, a secrets
+    manager, a KMS or an HSM) and reusing it on every later connection.
     
     Args:
         server_url: WebSocket server URL (e.g., "ws://localhost:8080/ws")
-        app_id: Application ID
-        device_id: Device ID
+        app_id: Application ID (the application must be deployed to this host)
+        device_id: ID of an agent created in the portal with status Pending
         
     Returns:
         Tuple of (device_address_hex, private_key_bytes)
@@ -35,30 +42,16 @@ async def provision_device(server_url: str, app_id: str, device_id: str) -> Tupl
     try:
         # Generate device key pair on client side
         ec_key = ECKey()
-        private_key = ec_key.private_key_bytes
-        device_address = ec_key.address.hex()
-        
-        # Generate sealed secret in enclave (if enclave is available)
-        # For now, we'll generate a placeholder - in production, this should be generated in the enclave
-        sealed_secret_hex = None
-        try:
-            # TODO: Initialize enclave and call InitializeKeys to generate sealed secret
-            # For now, we'll skip this and make it optional
-            # sealed_secret = generate_sealed_secret_in_enclave()
-            # sealed_secret_hex = sealed_secret.hex()
-            pass
-        except Exception as e:
-            # Enclave not available or initialization failed - sealed secret is optional for now
-            print(f"Warning: Could not generate sealed secret: {e}")
+        private_key = ec_key.get_private_key_bytes()
+        device_address = ec_key.get_address().hex()
         
         # Connect to WebSocket for provisioning
         websocket = await websockets.connect(server_url, open_timeout=10)
         
-        # Send provisioning request with device address (public key) and sealed secret
-        provision_request = ProvisioningRequest(app_id, device_id)
-        provision_request.data.deviceAddress = device_address
-        if sealed_secret_hex:
-            provision_request.data.sealedSecret = sealed_secret_hex
+        # Send the provisioning request with the device's public values only
+        provision_request = ProvisioningRequest(
+            app_id, device_id, device_address, ec_key.get_x25519_public_key_bytes().hex()
+        )
         request_json = json.dumps(provision_request.to_dict())
         await websocket.send(request_json.encode('utf-8'))
         

@@ -54,10 +54,12 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
         self._shutdown_flag = True
         if self._callback_task:
             self._callback_task.cancel()
-            try:
-                asyncio.get_event_loop().run_until_complete(self._callback_task)
-            except asyncio.CancelledError:
-                pass
+            loop = asyncio.get_event_loop()
+            if not loop.is_running():  # otherwise the running loop finishes the cancelled task
+                try:
+                    loop.run_until_complete(self._callback_task)
+                except asyncio.CancelledError:
+                    pass
             self._callback_task = None
 
     def _handle_exception(self, v: Optional[List[Any]]) -> None:
@@ -138,6 +140,115 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
             raise exception_class(str(reason))
         else:
             raise RTIInternalError(f"Unknown exception code: {exception_code}, reason: {reason}")
+
+    # Lease service
+
+    def _lease_value(self, v: Optional[List[Any]]) -> str:
+        """[code, reason, value?] -> value; LeaseDenied and other codes raise with the reason."""
+        if not v:
+            raise RTIInternalError("No response from the host")
+        code = v[0] if isinstance(v[0], int) else int(v[0])
+        reason = str(v[1]) if len(v) > 1 and v[1] is not None else ""
+        if code == RTIExceptions.Exception_Null:
+            return str(v[2]) if len(v) > 2 and v[2] is not None else ""
+        if code == RTIExceptions.Exception_LeaseDenied:
+            raise LeaseDenied(reason)
+        if code == RTIExceptions.Exception_ActorNotExecutionMember:
+            raise ActorNotExecutionMember(reason)
+        raise RTIInternalError(reason or "lease call failed")
+
+    async def request_lease(self, intent: str, consensus_id: str = "", requested_scope: str = "") -> str:
+        """Ask the host for a lease; returns the lease JSON"""
+        try:
+            return self._lease_value(
+                await self._stub.request_lease(intent, consensus_id or "", requested_scope or ""))
+        except (IOError, OSError) as e:
+            raise RTIInternalError(self._exception_io_str) from e
+        except MarshallerException as e:
+            raise RTIInternalError(self._exception_marshaller_str + str(e)) from e
+
+    async def use_lease(self, lease_id: str, scope_hash: str = "") -> str:
+        """Use the caller's lease once; returns the lease JSON"""
+        try:
+            return self._lease_value(await self._stub.use_lease(lease_id, scope_hash or ""))
+        except (IOError, OSError) as e:
+            raise RTIInternalError(self._exception_io_str) from e
+        except MarshallerException as e:
+            raise RTIInternalError(self._exception_marshaller_str + str(e)) from e
+
+    async def revoke_lease(self, lease_id: str, reason: str = "") -> None:
+        """Revoke the caller's lease"""
+        try:
+            self._lease_value(await self._stub.revoke_lease(lease_id, reason or ""))
+        except (IOError, OSError) as e:
+            raise RTIInternalError(self._exception_io_str) from e
+        except MarshallerException as e:
+            raise RTIInternalError(self._exception_marshaller_str + str(e)) from e
+
+    async def verify_lease(self, lease_id: str) -> str:
+        """The host's record of a lease (JSON, with its status)"""
+        try:
+            return self._lease_value(await self._stub.verify_lease(lease_id))
+        except LeaseDenied as e:
+            raise RTIInternalError(str(e)) from e
+        except (IOError, OSError) as e:
+            raise RTIInternalError(self._exception_io_str) from e
+        except MarshallerException as e:
+            raise RTIInternalError(self._exception_marshaller_str + str(e)) from e
+
+    # Actor directory
+
+    def _directory_value(self, v: Optional[List[Any]]) -> str:
+        """[code, reason, value?] -> value; ActorNotKnown and other codes raise with the reason."""
+        if not v:
+            raise RTIInternalError("No response from the host")
+        code = v[0] if isinstance(v[0], int) else int(v[0])
+        reason = str(v[1]) if len(v) > 1 and v[1] is not None else ""
+        if code == RTIExceptions.Exception_Null:
+            return str(v[2]) if len(v) > 2 and v[2] is not None else ""
+        if code == RTIExceptions.Exception_ActorNotKnown:
+            raise ActorNotKnown(reason)
+        if code == RTIExceptions.Exception_ActorNotExecutionMember:
+            raise ActorNotExecutionMember(reason)
+        raise RTIInternalError(reason or "actor directory call failed")
+
+    async def _directory(self, call) -> str:
+        try:
+            return self._directory_value(await call)
+        except (IOError, OSError) as e:
+            raise RTIInternalError(self._exception_io_str) from e
+        except MarshallerException as e:
+            raise RTIInternalError(self._exception_marshaller_str + str(e)) from e
+
+    async def list_actors(self) -> str:
+        """Every actor in the execution, as a JSON array of ActorInfo"""
+        return await self._directory(self._stub.list_actors())
+
+    async def get_actor(self, the_actor: int) -> str:
+        """One actor, as ActorInfo JSON"""
+        return await self._directory(self._stub.get_actor(int(the_actor)))
+
+    async def get_self(self) -> str:
+        """The caller's own ActorInfo"""
+        return await self._directory(self._stub.get_self())
+
+    async def set_actor_status(self, status_json: str) -> None:
+        """Replace the caller's status"""
+        await self._directory(self._stub.set_actor_status(status_json or ""))
+
+    # Object authorship
+
+    async def get_object_info(self, the_object: int) -> str:
+        """Who registered an object, as ObjectInfo JSON"""
+        try:
+            v = await self._stub.get_object_info(int(the_object))
+        except (IOError, OSError) as e:
+            raise RTIInternalError(self._exception_io_str) from e
+        except MarshallerException as e:
+            raise RTIInternalError(self._exception_marshaller_str + str(e)) from e
+        if v and int(v[0]) == RTIExceptions.Exception_ObjectNotKnown:
+            raise ObjectNotKnown(str(v[1]) if len(v) > 1 and v[1] is not None else "")
+        return self._directory_value(v)
 
     # State Channel Management Services
 
@@ -1808,6 +1919,67 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
                         await self._actor_reference.attribute_owned_by_rti(int(v[0]), int(v[1]))
                 except Exception as e:
                     print(f"Error in attributeOwnedByRTI callback: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    raise
+            elif method_id == RTICallbackMethodIds.CallbackMethodId_leaseUsed:
+                try:
+                    v = stream.read_object()
+                    if not isinstance(v, list) or len(v) < 5:
+                        return
+                    if self._actor_reference:
+                        await self._actor_reference.lease_used(
+                            str(v[0]), str(v[1]), str(v[2]), str(v[3]), int(v[4]))
+                except Exception as e:
+                    print(f"Error in leaseUsed callback: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    raise
+            elif method_id == RTICallbackMethodIds.CallbackMethodId_leaseRevoked:
+                try:
+                    v = stream.read_object()
+                    if not isinstance(v, list) or len(v) < 2:
+                        return
+                    if self._actor_reference:
+                        await self._actor_reference.lease_revoked(str(v[0]), str(v[1]))
+                except Exception as e:
+                    print(f"Error in leaseRevoked callback: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    raise
+            elif method_id == RTICallbackMethodIds.CallbackMethodId_actorJoined:
+                try:
+                    v = stream.read_object()
+                    if not isinstance(v, list) or len(v) < 1:
+                        return
+                    if self._actor_reference:
+                        await self._actor_reference.actor_joined(str(v[0]))
+                except Exception as e:
+                    print(f"Error in actorJoined callback: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    raise
+            elif method_id == RTICallbackMethodIds.CallbackMethodId_actorLeft:
+                try:
+                    v = stream.read_object()
+                    if not isinstance(v, list) or len(v) < 3:
+                        return
+                    if self._actor_reference:
+                        await self._actor_reference.actor_left(int(v[0]), str(v[1]), str(v[2]))
+                except Exception as e:
+                    print(f"Error in actorLeft callback: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    raise
+            elif method_id == RTICallbackMethodIds.CallbackMethodId_actorStatusChanged:
+                try:
+                    v = stream.read_object()
+                    if not isinstance(v, list) or len(v) < 2:
+                        return
+                    if self._actor_reference:
+                        await self._actor_reference.actor_status_changed(int(v[0]), str(v[1]))
+                except Exception as e:
+                    print(f"Error in actorStatusChanged callback: {e}")
                     import traceback
                     traceback.print_exc()
                     raise

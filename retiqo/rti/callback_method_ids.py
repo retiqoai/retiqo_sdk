@@ -48,6 +48,13 @@ class RTICallbackMethodIds:
     CallbackMethodId_informAttributeOwnership = 36
     CallbackMethodId_attributeIsNotOwned = 37
     CallbackMethodId_attributeOwnedByRTI = 38
+    # Lease service
+    CallbackMethodId_leaseUsed = 39
+    CallbackMethodId_leaseRevoked = 40
+    # Actor directory
+    CallbackMethodId_actorJoined = 41
+    CallbackMethodId_actorLeft = 42
+    CallbackMethodId_actorStatusChanged = 43
 
 
 

@@ -26,7 +26,7 @@ class BaseActor(ActorSurrogate):
         self.base_state = base_state
         self.actor_name = actor_name
         self.sc_exec_name: Optional[str] = None
-        self._remote_actor_sgx_public_key: Optional[bytes] = None
+        self._host_public_key: Optional[bytes] = None
 
     def get_rti(self) -> RTISurrogate:
         """Get RTI surrogate"""
@@ -65,7 +65,7 @@ class BaseActor(ActorSurrogate):
                 actor_type, sc_execution_name, public_key, self
             )
             self.sc_exec_name = sc_execution_name
-            self._remote_actor_sgx_public_key = remote_key
+            self._host_public_key = remote_key
             return remote_key
         except Exception as e:
             raise ActorException(str(e), e)

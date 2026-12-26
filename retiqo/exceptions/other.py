@@ -48,3 +48,7 @@ class AsynchronousDeliveryAlreadyEnabled(RTIException):
 class AsynchronousDeliveryAlreadyDisabled(RTIException):
     """Asynchronous delivery is already disabled"""
 
+
+class LeaseDenied(RTIException):
+    """The host refused to issue, use or revoke a lease. The message carries the reason."""
+

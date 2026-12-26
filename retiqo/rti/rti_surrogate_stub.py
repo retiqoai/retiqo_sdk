@@ -114,6 +114,17 @@ class RTISurrogateStub:
     Method_disableInteractionRelevanceAdvisorySwitch = 109
     Method_getRegion = 110
     Method_getRegionToken = 111
+    # Lease service
+    Method_requestLease = 112
+    Method_useLease = 113
+    Method_revokeLease = 114
+    Method_verifyLease = 115
+    # Actor directory
+    Method_listActors = 116
+    Method_getActor = 117
+    Method_getSelf = 118
+    Method_setActorStatus = 119
+    Method_getObjectInfo = 120
 
     def __init__(self, session: BaseSession):
         """Initialize stub with session"""
@@ -598,3 +609,47 @@ class RTISurrogateStub:
         """Disable interaction relevance advisory switch"""
         return await self._session.send_void_recv_object(self.Method_disableInteractionRelevanceAdvisorySwitch)
 
+    # Lease service
+
+    async def request_lease(self, intent: str, consensus_id: str, requested_scope: str) -> Optional[List[Any]]:
+        """Ask the host for a lease (Java makeCallMultiObject)"""
+        v = [intent, consensus_id, requested_scope]
+        return await self._session.send_object_recv_object(self.Method_requestLease, v, False)
+
+    async def use_lease(self, lease_id: str, scope_hash: str) -> Optional[List[Any]]:
+        """Use a lease once"""
+        v = [lease_id, scope_hash]
+        return await self._session.send_object_recv_object(self.Method_useLease, v, False)
+
+    async def revoke_lease(self, lease_id: str, reason: str) -> Optional[List[Any]]:
+        """Revoke a lease"""
+        v = [lease_id, reason]
+        return await self._session.send_object_recv_object(self.Method_revokeLease, v, False)
+
+    async def verify_lease(self, lease_id: str) -> Optional[List[Any]]:
+        """Lease status (Java makeCallObjectObject)"""
+        return await self._session.send_object_recv_object(self.Method_verifyLease, lease_id, True)
+
+    # Actor directory
+
+    async def list_actors(self) -> Optional[List[Any]]:
+        """Every actor in the execution (Java makeCallVoidObject)"""
+        return await self._session.send_void_recv_object(self.Method_listActors)
+
+    async def get_actor(self, the_actor: int) -> Optional[List[Any]]:
+        """One actor by handle"""
+        return await self._session.send_object_recv_object(self.Method_getActor, the_actor, True)
+
+    async def get_self(self) -> Optional[List[Any]]:
+        """The caller's own entry"""
+        return await self._session.send_void_recv_object(self.Method_getSelf)
+
+    async def set_actor_status(self, status_json: str) -> Optional[List[Any]]:
+        """Replace the caller's status"""
+        return await self._session.send_object_recv_object(self.Method_setActorStatus, status_json, True)
+
+    # Object authorship
+
+    async def get_object_info(self, the_object: int) -> Optional[List[Any]]:
+        """Who registered an object"""
+        return await self._session.send_object_recv_object(self.Method_getObjectInfo, the_object, True)

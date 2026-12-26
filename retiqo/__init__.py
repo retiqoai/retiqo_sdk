@@ -1,10 +1,10 @@
 # Copyright 2026 Loreum Digital Inc
 # SPDX-License-Identifier: Apache-2.0
 """
-Python SDK for RetiQo infrastructure
+RetiQo Python SDK: trusted shared state for multi-agent systems
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __author__ = "Loreum Digital Inc"
 
 from retiqo.rti.rti_surrogate import RTISurrogate
@@ -20,6 +20,7 @@ from retiqo.exceptions import (
     AttributeNotDefined,
     StateChannelExecutionDoesNotExist,
     StateChannelExecutionAlreadyExists,
+    LeaseDenied,
 )
 
 __all__ = [
@@ -35,5 +36,6 @@ __all__ = [
     "AttributeNotDefined",
     "StateChannelExecutionDoesNotExist",
     "StateChannelExecutionAlreadyExists",
+    "LeaseDenied",
 ]
 

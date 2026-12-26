@@ -257,3 +257,28 @@ class ActorSurrogate(ABC):
         """Called when attribute is owned by RTI"""
         pass
 
+    # Lease service callbacks (no-ops by default; override to react)
+
+    async def lease_used(
+        self, lease_id: str, intent: str, scope_hash: str, used_by: str, used_at: int
+    ) -> None:
+        """A member used a lease. used_by is the holder's device address, used_at epoch ms."""
+        pass
+
+    async def lease_revoked(self, lease_id: str, reason: str) -> None:
+        """A lease was revoked by its holder."""
+        pass
+
+    # Actor directory callbacks (no-ops by default; override to react). Sent to every other member.
+
+    async def actor_joined(self, actor_info: str) -> None:
+        """An actor joined. actor_info is its ActorInfo JSON (see RTISurrogate.list_actors)."""
+        pass
+
+    async def actor_left(self, the_actor: int, name: str, reason: str) -> None:
+        """An actor left: it resigned (reason "resigned") or its session closed ("disconnected")."""
+        pass
+
+    async def actor_status_changed(self, the_actor: int, status_json: str) -> None:
+        """An actor replaced its status (its own claims)."""
+        pass

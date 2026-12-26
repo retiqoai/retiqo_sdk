@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 include README.md
+include CHANGELOG.md
 include LICENSE
 include NOTICE
 include pyproject.toml

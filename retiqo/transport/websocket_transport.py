@@ -10,6 +10,10 @@ from typing import Optional, Callable, Dict, Any
 from retiqo.ws.message import Request, Result
 from retiqo.crypto.ec_key import ECKey
 from retiqo.transport.transport_provider import TransportProvider
+from retiqo.ws.nonce import ACCEPTED, NonceCounter, NonceWindow
+
+# ErrorResult status the pipeline host sends for a request whose nonce it has seen before
+NONCE_REPLAYED = 4
 
 
 class WebSocketTransportProvider(TransportProvider):
@@ -26,6 +30,11 @@ class WebSocketTransportProvider(TransportProvider):
         self._recv_queue: asyncio.Queue = asyncio.Queue()  # Queue for raw bytes payloads
         self._recv_task: Optional[asyncio.Task] = None
         self._send_lock = asyncio.Lock()  # Lock to serialize sends and prevent message corruption
+        self._disconnect_lock = asyncio.Lock()
+        # Replay protection: this device counts its nonces up for the life of a channel, and drops
+        # host messages whose nonce it has seen (see retiqo.ws.nonce).
+        self._nonces = NonceCounter()
+        self._host_nonces = NonceWindow()
 
     async def connect(self) -> str:
         """Connect to RTI server (device must be provisioned separately)"""
@@ -55,6 +64,9 @@ class WebSocketTransportProvider(TransportProvider):
         from retiqo.ws.message import OpenChannelRequest, OpenChannelResult
 
         request = OpenChannelRequest(timeout=120000, channel_id="")
+        self._nonces = NonceCounter()  # a new channel: a new sequence each way
+        self._host_nonces.reset()
+        request.nonce = self._nonces.next()
         request.sign(ECKey.from_private(self._private_key))
         
         # Send as text (JSON)
@@ -70,6 +82,8 @@ class WebSocketTransportProvider(TransportProvider):
         
         result_dict = json.loads(response_str)
         result = OpenChannelResult.from_dict(result_dict)
+        if result_dict.get("nonce") is not None:
+            self._host_nonces.accept(int(result_dict["nonce"]))
         
         # Check status - the response format has status in data.status, not at top level
         # If data.status exists, use it; otherwise use result.status
@@ -92,6 +106,7 @@ class WebSocketTransportProvider(TransportProvider):
             raise Exception("Not connected")
 
         # Sign request if needed
+        request.nonce = self._nonces.next()
         if hasattr(request, "sign") and self._private_key:
             request.sign(ECKey.from_private(self._private_key))
 
@@ -113,7 +128,11 @@ class WebSocketTransportProvider(TransportProvider):
         return Result.from_dict(result_dict)
 
     async def disconnect(self) -> None:
-        """Disconnect from server"""
+        """Disconnect from server. Safe to call more than once, also at the same time."""
+        async with self._disconnect_lock:
+            await self._disconnect()
+
+    async def _disconnect(self) -> None:
         if self._recv_task:
             self._recv_task.cancel()
             try:
@@ -155,6 +174,7 @@ class WebSocketTransportProvider(TransportProvider):
             from retiqo.ws.message import PayloadRequest
             from retiqo.crypto.ec_key import ECKey
             request = PayloadRequest(self._channel_id, data)
+            request.nonce = self._nonces.next()
             # Sign the request with the device's private key
             if self._private_key:
                 ec_key = ECKey.from_private(self._private_key)
@@ -189,12 +209,16 @@ class WebSocketTransportProvider(TransportProvider):
                         # Check if it's a PayloadResult and extract the payload bytes
                         from retiqo.ws.message import PayloadResult
                         if result_dict.get("type") == "payload":
+                            if not self._fresh_from_host(result_dict):
+                                continue
                             result = PayloadResult.from_dict(result_dict)
                             if result.payload:
                                 # Put raw bytes directly in queue for recv() to consume
                                 await self._recv_queue.put(result.payload)
                             else:
                                 print(f"Warning: PayloadResult has no payload")
+                        elif self._refused_as_replay(result_dict):
+                            pass
                         else:
                             # For other message types (provisioning, open channel, etc.), 
                             # they're handled synchronously, so we can ignore them here
@@ -223,6 +247,27 @@ class WebSocketTransportProvider(TransportProvider):
                 traceback.print_exc()
 
 
+    def _fresh_from_host(self, result_dict: Dict[str, Any]) -> bool:
+        """False for a host message whose nonce this channel has seen (a replay): drop it."""
+        nonce = result_dict.get("nonce")
+        if nonce is None:
+            return True
+        verdict = self._host_nonces.accept(int(nonce))
+        if verdict != ACCEPTED:
+            print(f"Dropped a host message with nonce {int(nonce) & 0xFFFFFFFF} ({verdict})")
+            return False
+        return True
+
+    @staticmethod
+    def _refused_as_replay(result_dict: Dict[str, Any]) -> bool:
+        """Report the host refusing one of our requests as a replay (it should never happen)."""
+        data = result_dict.get("data") or {}
+        if result_dict.get("type") == "error" and data.get("status") == NONCE_REPLAYED:
+            print(f"The host refused a request as a replay: {data.get('description', '')}")
+            return True
+        return False
+
+
 class KeepAliveImpl(TransportProvider.KeepAlive):
     """Keep-alive implementation"""
 
@@ -234,6 +279,7 @@ class KeepAliveImpl(TransportProvider.KeepAlive):
         if self._provider._connected:
             from retiqo.ws.message import KeepAliveRequest
             request = KeepAliveRequest()
+            request.nonce = self._provider._nonces.next()
             # Send as binary
             request_json = json.dumps(request.to_dict())
             await self._provider._websocket.send(request_json.encode('utf-8'))

@@ -7,6 +7,8 @@ from typing import Optional
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey, EllipticCurvePublicKey
 from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization
@@ -164,6 +166,23 @@ class ECKey:
             return priv_key_int.to_bytes(32, "big")
         except Exception:
             return None
+
+    def get_x25519_private_key_bytes(self) -> bytes:
+        """The agent's X25519 private key (32 bytes), derived from this key.
+
+        The host signs an agent's leases for its X25519 key. Deriving it means an agent has one
+        secret to store; the same private key always gives the same X25519 key.
+        """
+        return HKDF(
+            algorithm=hashes.SHA256(), length=32, salt=None, info=b"retiqo x25519 v1"
+        ).derive(self._private_key.private_numbers().private_value.to_bytes(32, "big"))
+
+    def get_x25519_public_key_bytes(self) -> bytes:
+        """The agent's X25519 public key (32 bytes), sent to the host when it is provisioned"""
+        private_key = X25519PrivateKey.from_private_bytes(self.get_x25519_private_key_bytes())
+        return private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+        )
 
     def get_public_key_bytes(self, compressed: bool = False) -> bytes:
         """Get public key as bytes"""

@@ -11,6 +11,7 @@ from retiqo.rti.actor_handle_set import ActorHandleSet
 from retiqo.rti.region import Region
 from retiqo.rti.supplied_attributes import SuppliedAttributes
 from retiqo.rti.supplied_parameters import SuppliedParameters
+from retiqo.exceptions import UnimplementedService
 
 
 class RTISurrogate(ABC):
@@ -519,3 +520,70 @@ class RTISurrogate(ABC):
         """Disable interaction relevance advisory switch"""
         pass
 
+    # Lease service. Leases are credentials the host issues; no SCD declares them. The SCD's
+    # predicates and lease_rules decide what may be issued, the host decides to whom (the caller).
+
+    async def request_lease(self, intent: str, consensus_id: str = "", requested_scope: str = "") -> str:
+        """Ask for a lease for ``intent``. Returns the lease as JSON (string values: id, app_id,
+        execution_id, issued_to, intent, consensus_id, scope_hash, expires_at and issued_at in
+        epoch ms, nonce, version, signature). Raises LeaseDenied with the host's reason.
+
+        ``requested_scope`` says what the lease is for. The host checks the rule for the object it
+        names: either the object's name, or JSON with ``"bind": {"<class>": "<object name>"}``. It
+        may be empty while each class in the rule has a single object."""
+        raise UnimplementedService("request_lease is not supported by this client")
+
+    async def use_lease(self, lease_id: str, scope_hash: str = "") -> str:
+        """Use the caller's lease once. Returns the lease as JSON; members get lease_used."""
+        raise UnimplementedService("use_lease is not supported by this client")
+
+    async def revoke_lease(self, lease_id: str, reason: str = "") -> None:
+        """Revoke the caller's lease now; members get lease_revoked."""
+        raise UnimplementedService("revoke_lease is not supported by this client")
+
+    async def verify_lease(self, lease_id: str) -> str:
+        """The host's record of a lease, as JSON: the lease's fields plus ``status`` (valid, used,
+        expired, revoked; untracked when the host issued it but no longer tracks its use, after a
+        restart; unknown when it never issued it to this execution), ``uses``, ``max_uses``,
+        ``used_by``, ``used_at`` and ``revoked_reason``. Any member may ask."""
+        raise UnimplementedService("verify_lease is not supported by this client")
+
+    # Actor directory: who is in the caller's execution, as the host knows it. Each entry is an
+    # actor's ActorInfo (JSON, string values): handle (the handle ownership callbacks report),
+    # name (the label given at join), device_id, address, app_id, device_type, role and custodian
+    # (from the device the session's signature matched; role is a label the application gives the
+    # device type, custodian "true" when the type may restore records for their authors), verified
+    # ("false" when no provisioned device was matched: device fields are then empty),
+    # joined_at (epoch ms), status (the actor's own claims, a JSON object) and status_at.
+
+    async def list_actors(self) -> str:
+        """Every actor in the caller's execution, as a JSON array of ActorInfo."""
+        raise UnimplementedService("list_actors is not supported by this client")
+
+    async def get_actor(self, the_actor: int) -> str:
+        """One actor of the caller's execution, as ActorInfo JSON. Raises ActorNotKnown."""
+        raise UnimplementedService("get_actor is not supported by this client")
+
+    async def get_self(self) -> str:
+        """The caller's own ActorInfo, including its handle."""
+        raise UnimplementedService("get_self is not supported by this client")
+
+    async def set_actor_status(self, status_json: str) -> None:
+        """Replace the caller's status: a JSON object of string values, at most 4 KB. It is the
+        actor's own claim (harness, current task); only it can set it. Other members get
+        actor_status_changed."""
+        raise UnimplementedService("set_actor_status is not supported by this client")
+
+    # Object authorship: who registered an object, as the host verified it. ObjectInfo (JSON,
+    # string values): handle, name, class, author (the verified device that registered it, ""
+    # if none), author_role, verified, registered_by (the device that registered this instance:
+    # a custodian when it re-registered the record and kept its author), inherited,
+    # registered_at (epoch ms), and owners: the actors owning any of its attributes now, each a
+    # dict of device_id, role, custodian and verified. The author is fixed for the object's life;
+    # ownership transfers don't change it, so trust a record's values only while every owner is
+    # its author or a custodian.
+
+    async def get_object_info(self, the_object: int) -> str:
+        """Who registered an object of the caller's execution, as ObjectInfo JSON. Raises
+        ObjectNotKnown."""
+        raise UnimplementedService("get_object_info is not supported by this client")
