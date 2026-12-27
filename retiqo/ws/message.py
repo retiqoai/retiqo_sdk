@@ -239,7 +239,7 @@ class CloseChannelRequest(Request):
 
     def get_verification_data(self) -> bytes:
         """Get verification data"""
-        return b""
+        return self.data["channelid"].encode("utf-8")  # what the host checks the signature against
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""

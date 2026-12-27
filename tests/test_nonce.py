@@ -99,3 +99,10 @@ async def test_transport_drops_a_replayed_host_message():
     assert not t._fresh_from_host({"type": "payload", "nonce": 8})
     assert not t._fresh_from_host({"type": "payload", "nonce": 7})
     assert t._fresh_from_host({"type": "payload", "nonce": 9})
+
+
+def test_a_close_request_is_signed_over_its_channel():
+    """The host checks the signature against the channel's id and else refuses, so the agent would not leave."""
+    from retiqo.ws.message import CloseChannelRequest
+
+    assert CloseChannelRequest("ab12").get_verification_data() == b"ab12"

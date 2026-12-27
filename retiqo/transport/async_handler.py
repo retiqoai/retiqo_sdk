@@ -52,6 +52,15 @@ class AsyncHandler:
     
     async def _message_router_loop(self) -> None:
         """Background loop to continuously route messages from provider to callbacks or pending requests"""
+        try:
+            await self._route_messages()
+        finally:
+            # Nobody will answer these any more
+            for future in list(self._pending_requests.values()):
+                if not future.done():
+                    future.set_exception(IOError("The connection to the host was closed before it answered"))
+
+    async def _route_messages(self) -> None:
         while not self._is_closed and self._provider:
             try:
                 # Read from provider with timeout
@@ -141,74 +150,17 @@ class AsyncHandler:
         stream = DeserializingStream(data[9:])  # Skip [8-byte length] + [PDU byte]
         request_seq = stream.read_short()
 
-        # Create future for response
-        future = asyncio.Future()
+        if self._message_router_task is not None and self._message_router_task.done():
+            raise IOError("The connection to the host is closed")
+        self._start_message_router()
+
+        # The router reads everything that arrives. It answers the request with this sequence number.
+        future = asyncio.get_running_loop().create_future()
         self._pending_requests[request_seq] = future
-
         try:
-            # Send data
             await self._provider.send(data)
-
-            # Poll for response by reading from provider and matching sequence numbers
-            start_time = asyncio.get_event_loop().time() if hasattr(asyncio.get_event_loop(), 'time') else None
-            import time
-            if start_time is None:
-                start_time = time.time()
-            
-            while True:
-                # Check timeout
-                elapsed = (asyncio.get_event_loop().time() if hasattr(asyncio.get_event_loop(), 'time') else time.time()) - start_time
-                if elapsed >= timeout:
-                    raise IOError("Timeout waiting for response")
-                
-                # Try to get response with short timeout to allow checking
-                try:
-                    raw_response = await asyncio.wait_for(self._provider.recv(), timeout=min(0.1, timeout - elapsed))
-                    
-                    # Server sends: [8-byte length] + [PDU data]
-                    if len(raw_response) < 9:
-                        continue  # Invalid response, skip
-                    
-                    # Extract length header
-                    from retiqo.streams.base import Base
-                    packet_length = Base.extract_long(raw_response, 0)
-                    if packet_length > len(raw_response) - 8:
-                        continue  # Invalid packet length, skip
-                    
-                    # Extract PDU data (skip 8-byte length header)
-                    pdu_data = raw_response[8:8+packet_length]
-                    
-                    # Parse sequence number from PDU data
-                    if len(pdu_data) < 5:
-                        continue  # Invalid PDU data, skip
-                    
-                    from retiqo.streams.deserializing_stream import DeserializingStream
-                    resp_stream = DeserializingStream(pdu_data[1:])  # Skip PDU byte
-                    resp_seq = resp_stream.read_short()
-                    
-                    # Check if this matches our request
-                    if resp_seq == request_seq:
-                        # Found matching response
-                        return raw_response
-                    elif resp_seq in self._pending_requests:
-                        # It's for another pending request - set its future
-                        other_future = self._pending_requests[resp_seq]
-                        if not other_future.done():
-                            other_future.set_result(raw_response)
-                        # Continue waiting for our response
-                        continue
-                    else:
-                        # It's a callback - handle it and continue waiting
-                        self._handle_callback(raw_response)
-                        continue
-                except asyncio.TimeoutError:
-                    # Short timeout expired, check if future was set (shouldn't happen in this design)
-                    if future.done():
-                        return future.result()
-                    # Continue polling
-                    continue
+            return await asyncio.wait_for(future, timeout)
         except asyncio.TimeoutError:
-            self._pending_requests.pop(request_seq, None)
             raise IOError("Timeout waiting for response")
         finally:
             self._pending_requests.pop(request_seq, None)

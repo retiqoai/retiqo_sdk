@@ -58,3 +58,10 @@ dmypy.json
 # Ruff
 .ruff_cache/
 
+
+# Never publish credentials
+.env
+.env.*
+!.env.example
+.retiqo/
+.pypirc

@@ -2,6 +2,14 @@
 
 # Changelog
 
+## 0.4.1
+
+### Fixed
+
+- **Every call is about 0.1 s faster.** It waited for a timer although the answer had arrived.
+- `transport.disconnect()` now really takes the agent out of its executions. The host refused the request because its
+  signature did not cover the channel, so the agent stayed listed, and kept what it owned, until the host gave up on it.
+
 ## 0.4.0
 
 ### Added

@@ -95,4 +95,4 @@ async def test_disconnecting_from_async_code():
 
 
 def test_version():
-    assert retiqo.__version__ == "0.4.0"
+    assert retiqo.__version__ == "0.4.1"
