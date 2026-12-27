@@ -187,6 +187,11 @@ With `live=True` it also asks the host whether the lease was used or revoked. Th
 `lease.id` values it accepted until they expire, and accept each at most `lease.max_uses` times. The token proves
 what was authorized, not who presents it.
 
+It can also check where the host's signing key is held. Add `signer="<PCR8>"` (or `image="<PCR0>"` for one exact
+version), and the lease is accepted only if AWS attests that an enclave signed by that signer made the key. Get the
+value from the host's operator, separately from any lease. `python -m retiqo.verify --attested` shows which enclave a
+lease's key comes from.
+
 If the scope has to say more, or the rule looks at several classes, use JSON and name the objects by
 class: `{"amount": "15000", "bind": {"Decision": "decision-42", "Budget": "q3"}}`. The scope can stay
 empty while each class in the rule has only one object. When the host can't tell which object is

@@ -25,11 +25,18 @@ What stays with the caller:
 * A token proves what was authorized, not who presents it. ``lease.holder`` is the agent's address.
 * ``lease.principal_name`` is the name the account gave at sign-up. RetiQo has not verified it.
 
+Where the signing key is held: give the enclave image (``image=``, ``--image``) or image signer (``signer=``,
+``--signer``) that you expect, and the lease is accepted only if AWS vouches that such an enclave made its key. The
+host serves a document signed by AWS's hardware, which is checked here against AWS's root certificate. Learn the
+values as you learn the issuer: over a channel you trust, not from the lease. ``attested=True`` (``--attested``) alone
+shows which enclave it is, in ``lease.enclave``, and proves little: anyone can run an enclave that vouches for any key.
+
 The format is described in LEASE_SPEC.md, section 7.
 """
 
 import base64
 import binascii
+import datetime
 import hashlib
 import json
 import sys
@@ -45,8 +52,12 @@ SIGNATURE_BYTES = 3309
 MAX_TOKEN_CHARS = 64 * 1024
 MAX_ANSWER_BYTES = 256 * 1024
 
-__all__ = ["verify_lease", "fetch_keys", "live_status", "scope_hash", "VerifiedLease", "LeaseRejected",
-           "IssuerUnavailable"]
+# SHA-256 of the AWS Nitro Enclaves root certificate (G1), as published at
+# https://docs.aws.amazon.com/enclaves/latest/user/verify-root.html
+AWS_NITRO_ROOT = "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b"
+
+__all__ = ["verify_lease", "fetch_keys", "live_status", "scope_hash", "fetch_attestation", "verify_attestation",
+           "VerifiedLease", "Enclave", "LeaseRejected", "IssuerUnavailable"]
 
 
 class LeaseRejected(Exception):
@@ -75,13 +86,27 @@ class VerifiedLease:
         self.max_uses = claims["max_uses"]
         self.principal_id = claims["principal"]["id"]
         self.principal_name = claims["principal"].get("name", "")
+        self.enclave = None  #: the :class:`Enclave` that vouches for the signing key, if that was checked
 
     def __repr__(self):
         return "VerifiedLease(id=%r, intent=%r, holder=%r)" % (self.id, self.intent, self.holder)
 
 
+class Enclave:
+    """The AWS Nitro enclave that vouches for a lease signing key, as AWS attests it."""
+
+    def __init__(self, pcrs, attested_at):
+        self.image = pcrs[0].hex()  #: PCR0, the measurement of the exact enclave image
+        self.signer = pcrs[8].hex() if any(pcrs.get(8, b"")) else ""  #: PCR8, the certificate the image was signed with
+        self.pcrs = {index: value.hex() for index, value in pcrs.items()}
+        self.attested_at = attested_at  #: when, in seconds
+
+    def __repr__(self):
+        return "Enclave(image=%r, signer=%r)" % (self.image, self.signer)
+
+
 def verify_lease(token, *, issuer, intent, scope=None, scope_hash=None, keys=None, live=False, leeway=30,
-                 now=None):
+                 now=None, attested=False, image=None, signer=None, attestation=None):
     """Return the lease if ``token`` is a genuine, unexpired lease from ``issuer``, else raise LeaseRejected.
 
     :param token: the lease's ``token``
@@ -94,6 +119,11 @@ def verify_lease(token, *, issuer, intent, scope=None, scope_hash=None, keys=Non
     :param live: also ask the issuer whether the lease was used or revoked
     :param leeway: seconds of clock difference to allow
     :param now: the time to check against, in seconds; the current time if None
+    :param attested: also require that a Nitro enclave vouches for the signing key. Without ``image`` or ``signer``
+        any enclave will do: check ``lease.enclave`` yourself
+    :param image: the enclave image (PCR0, hex) to require, or several. Implies ``attested``
+    :param signer: the enclave image signer (PCR8, hex) to require, or several. Implies ``attested``
+    :param attestation: the attestation document, if you already have it (see :func:`fetch_attestation`)
     """
     issuer = _issuer(issuer)
     header, claims, signed, signature = _parse(token)
@@ -102,7 +132,8 @@ def verify_lease(token, *, issuer, intent, scope=None, scope_hash=None, keys=Non
     if claims.get("iss") != issuer:
         raise LeaseRejected("the lease was issued by %r, not by the issuer you trust (%s)" % (claims.get("iss"), issuer))
 
-    _check_signature(_find_key(keys if keys is not None else fetch_keys(issuer), header.get("kid")), signed, signature)
+    public = _find_key(keys if keys is not None else fetch_keys(issuer), header.get("kid"))
+    _check_signature(public, signed, signature)
 
     # Only now can the claims be believed.
     _check_claims(claims)
@@ -118,6 +149,10 @@ def verify_lease(token, *, issuer, intent, scope=None, scope_hash=None, keys=Non
         scope_hash = _scope_hash(lease.intent, lease.execution_id, scope)
     if scope_hash is not None and lease.scope_hash.lower() != scope_hash.lower():
         raise LeaseRejected("the lease was issued for a different scope")
+    if attested or image or signer or attestation is not None:
+        if attestation is None:
+            attestation = fetch_attestation(issuer, header["kid"])
+        lease.enclave = verify_attestation(attestation, public, image=image, signer=signer)
     if live:
         status = live_status(lease)
         if status != "valid":
@@ -128,6 +163,14 @@ def verify_lease(token, *, issuer, intent, scope=None, scope_hash=None, keys=Non
 def fetch_keys(issuer):
     """The issuer's published key set. Keep it for a few minutes at most, so that a rotated key is noticed."""
     return _get_json(_issuer(issuer) + "/.well-known/jwks.json")
+
+
+def fetch_attestation(issuer, kid):
+    """AWS's attestation of the key with this ``kid``, from the issuer. It does not change, so it can be kept."""
+    answer = _get_json(_issuer(issuer) + "/api/lease-key-attestation?" + urllib.parse.urlencode({"kid": kid}))
+    if not isinstance(answer.get("document"), str) or not answer["document"]:
+        raise LeaseRejected("the issuer has no attestation for the key that signed the lease")
+    return _b64(answer["document"])
 
 
 def live_status(lease):
@@ -228,6 +271,173 @@ def _check_signature(public, signed, signature):
         raise LeaseRejected("the signature is not the issuer's") from None
 
 
+# --- AWS's attestation of the key ------------------------------------------------------------------
+
+
+def verify_attestation(document, public_key, *, image=None, signer=None):
+    """Return the :class:`Enclave` that vouches for ``public_key``, or raise LeaseRejected.
+
+    ``document`` is the attestation document from AWS's Nitro Security Module: a COSE_Sign1 message (RFC 9052)
+    whose certificate chain ends in AWS's root. It says which program runs in the enclave (the PCRs) and carries
+    what that program asked to have attested: here, the id of the lease signing key it made. That is only as good as
+    the program, so the answer means something once ``image`` or ``signer`` is one you trust.
+
+    The document is judged at the time it was made, because its certificates are valid for a few hours only while
+    it stays true for as long as the key exists: the enclave makes a new key each time it starts.
+    """
+    try:
+        import cryptography.x509  # noqa: F401
+    except ImportError:
+        raise RuntimeError("checking an attestation needs: pip install 'cryptography>=48'") from None
+    try:
+        payload, pcrs, attested_at = _read_attestation(document)
+    except _BadAttestation as e:
+        raise LeaseRejected("the attestation is not valid: %s" % e) from None
+    except Exception as e:  # whatever is wrong with it, it proves nothing
+        raise LeaseRejected("the attestation is not valid (%s)" % type(e).__name__) from None
+    try:
+        claim = json.loads(payload["user_data"].decode("utf-8"))
+    except (KeyError, AttributeError, ValueError, RecursionError):
+        claim = None  # genuine, but made for something else
+    kid = base64.urlsafe_b64encode(hashlib.sha256(public_key).digest()).rstrip(b"=").decode("ascii")
+    if not isinstance(claim, dict) or claim.get("type") != "retiqo-lease-key" or claim.get("kid") != kid:
+        raise LeaseRejected("the attestation is for another key")
+    if not any(pcrs[0]):
+        raise LeaseRejected("the enclave runs in debug mode, which protects nothing")
+    enclave = Enclave(pcrs, attested_at)
+    for name, expected, actual in (("image", image, enclave.image), ("signer", signer, enclave.signer)):
+        if expected:
+            expected = [expected] if isinstance(expected, str) else list(expected)
+            if actual not in [value.strip().lower() for value in expected]:
+                raise LeaseRejected("the enclave's %s is not the one you expect, but %s" % (name, actual or "none"))
+    return enclave
+
+
+class _BadAttestation(Exception):
+    pass
+
+
+def _read_attestation(document):
+    from cryptography import x509
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+    def need(condition, problem):
+        if not condition:
+            raise _BadAttestation(problem)
+
+    message = _cbor(document)
+    need(isinstance(message, list) and len(message) == 4 and all(isinstance(message[i], bytes) for i in (0, 2, 3)),
+         "it is not a COSE_Sign1 message")
+    protected, _, body, signature = message
+    need(_cbor(protected) == {1: -35} and len(signature) == 96, "it is not signed with ES384")
+    payload = _cbor(body)
+    need(isinstance(payload, dict) and payload.get("digest") == "SHA384", "its content is not an attestation")
+    pcrs, milliseconds, bundle = payload["pcrs"], payload["timestamp"], payload["cabundle"]
+    need(isinstance(pcrs, dict) and all(isinstance(i, int) and isinstance(v, bytes) and len(v) == 48
+                                        for i, v in pcrs.items()) and 0 in pcrs, "its measurements are unusable")
+    need(isinstance(milliseconds, int) and milliseconds > 0, "it has no time")
+    need(isinstance(bundle, list) and 1 <= len(bundle) <= 8 and all(isinstance(c, bytes) for c in bundle),
+         "it has no certificate chain")
+
+    # The chain: AWS's root, its intermediates, then the certificate of the module that signed.
+    need(hashlib.sha256(bundle[0]).hexdigest() == AWS_NITRO_ROOT, "its certificates do not come from AWS Nitro")
+    chain = [x509.load_der_x509_certificate(der) for der in bundle + [payload["certificate"]]]
+    at = datetime.datetime.fromtimestamp(milliseconds / 1000, datetime.timezone.utc)
+    for index, certificate in enumerate(chain):
+        need(certificate.not_valid_before_utc <= at <= certificate.not_valid_after_utc,
+             "a certificate was not valid when it was made")
+        issuer = chain[max(index - 1, 0)]
+        constraints = issuer.extensions.get_extension_for_class(x509.BasicConstraints).value
+        below = len(chain) - 2 - (index - 1)  # certificates between the issuer and the last one
+        need(constraints.ca and (index == 0 or constraints.path_length is None or constraints.path_length >= below),
+             "a certificate was issued by one that may not")
+        need(isinstance(certificate.public_key(), ec.EllipticCurvePublicKey), "a certificate has another kind of key")
+        try:
+            certificate.verify_directly_issued_by(issuer)
+        except InvalidSignature:
+            raise _BadAttestation("its certificate chain is broken") from None
+
+    key = chain[-1].public_key()
+    need(isinstance(key.curve, ec.SECP384R1), "it is not signed with ES384")
+    signed = b"\x84" + _cbor_bytes(b"Signature1", 3) + _cbor_bytes(protected) + b"\x40" + _cbor_bytes(body)
+    try:
+        key.verify(encode_dss_signature(int.from_bytes(signature[:48], "big"), int.from_bytes(signature[48:], "big")),
+                   signed, ec.ECDSA(hashes.SHA384()))
+    except InvalidSignature:
+        raise _BadAttestation("its signature is wrong") from None
+    return payload, pcrs, milliseconds // 1000
+
+
+def _cbor_bytes(data, major=2):
+    """A CBOR byte string (or text string, major type 3)."""
+    n = len(data)
+    head = bytes([major << 5 | n]) if n < 24 else (
+        bytes([major << 5 | 24, n]) if n < 256 else bytes([major << 5 | 25]) + n.to_bytes(2, "big") if n < 65536
+        else bytes([major << 5 | 26]) + n.to_bytes(4, "big"))
+    return head + data
+
+
+def _cbor(data):
+    """Decode the part of CBOR (RFC 8949) that attestation documents use. Anything else is refused."""
+    def fail():
+        raise _BadAttestation("its encoding is broken")
+
+    def take(at, count):
+        if count > len(data) - at:
+            fail()
+        return data[at:at + count], at + count
+
+    def item(at, depth):
+        if depth > 8:
+            fail()
+        first, at = take(at, 1)
+        major, value = first[0] >> 5, first[0] & 31
+        indefinite = value == 31 and major in (4, 5)
+        if major == 7:
+            if value in (20, 21, 22):  # false, true, null
+                return (False, True, None)[value - 20], at
+            fail()
+        if 24 <= value <= 27:
+            raw, at = take(at, 1 << (value - 24))
+            value = int.from_bytes(raw, "big")
+        elif value > 27 and not indefinite:
+            fail()
+        if major == 0:
+            return value, at
+        if major == 1:
+            return -1 - value, at
+        if major in (2, 3):
+            raw, at = take(at, value)
+            return (raw if major == 2 else raw.decode("utf-8")), at
+        if major == 6:  # a tag, as COSE messages may have: the value matters
+            return item(at, depth + 1)
+        out, count = [], 0
+        while indefinite or count < value * (major - 3):
+            if indefinite and count % (major - 3) == 0 and data[at:at + 1] == b"\xff":
+                at += 1
+                break
+            element, at = item(at, depth + 1)
+            out.append(element)
+            count += 1
+        if major == 4:
+            return out, at
+        keys = out[::2]
+        if any(not isinstance(k, (int, str)) for k in keys) or len(set(keys)) != len(keys):
+            fail()
+        return dict(zip(keys, out[1::2])), at
+
+    if not isinstance(data, (bytes, bytearray)) or len(data) > 64 * 1024:
+        fail()
+    data = bytes(data)
+    value, end = item(0, 0)
+    if end != len(data):
+        fail()
+    return value
+
+
 # --- asking the issuer ----------------------------------------------------------------------------
 
 
@@ -299,6 +509,10 @@ def main(argv=None):
     parser.add_argument("--scope-hash", help="instead of --scope, the hash")
     parser.add_argument("--keys", metavar="FILE", help="the issuer's key set, saved earlier, instead of fetching it")
     parser.add_argument("--live", action="store_true", help="also ask the issuer whether it was used or revoked")
+    parser.add_argument("--attested", action="store_true",
+                        help="also require that an AWS Nitro enclave vouches for the signing key, and show which")
+    parser.add_argument("--image", action="append", metavar="PCR0", help="require this enclave image (repeat for several)")
+    parser.add_argument("--signer", action="append", metavar="PCR8", help="require this enclave image signer")
     args = parser.parse_args(argv)
     try:
         keys = None
@@ -306,7 +520,8 @@ def main(argv=None):
             with open(args.keys, encoding="utf-8") as f:
                 keys = json.load(f)
         lease = verify_lease(_read_token(args.lease), issuer=args.issuer, intent=args.intent, scope=args.scope,
-                             scope_hash=args.scope_hash, keys=keys, live=args.live)
+                             scope_hash=args.scope_hash, keys=keys, live=args.live,
+                             attested=args.attested, image=args.image, signer=args.signer)
     except LeaseRejected as e:
         print("REJECTED: %s" % _show(e))
         return 1
@@ -321,8 +536,15 @@ def main(argv=None):
                          ("issued", _utc(lease.issued_at)), ("expires", _utc(lease.expires_at)),
                          ("issuer", lease.issuer)):
         lines.append("  %-11s %s" % (label, _show(value)))
+    if lease.enclave:
+        lines.append("  %-11s by an AWS Nitro enclave at %s" % ("attested", _utc(lease.enclave.attested_at)))
+        lines.append("  %-11s %s" % ("image", lease.enclave.image))
+        lines.append("  %-11s %s" % ("signer", lease.enclave.signer or "none"))
     unchecked = [name for name, given in (("intent", args.intent), ("scope", args.scope or args.scope_hash),
-                                          ("live status", args.live)) if not given]
+                                          ("live status", args.live),
+                                          ("where the key is held", lease.enclave),
+                                          ("whose enclave it is (--image or --signer)",
+                                           args.image or args.signer or not lease.enclave)) if not given]
     if unchecked:
         lines.append("Not checked: %s" % ", ".join(unchecked))
     print("\n".join(lines))

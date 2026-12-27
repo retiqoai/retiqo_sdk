@@ -19,7 +19,9 @@ try:
 except Exception:  # cryptography 47 has the class but not the algorithm
     pytest.skip("needs cryptography 48 or later", allow_module_level=True)
 
+from retiqo import verify  # noqa: E402
 from retiqo.verify import IssuerUnavailable, LeaseRejected, scope_hash, verify_lease  # noqa: E402
+from tests.fake_nitro import FakeAws  # noqa: E402
 
 VERIFY = Path(__file__).resolve().parent.parent / "retiqo" / "verify.py"
 ISSUER = "https://gateway.example/host-a"
@@ -173,3 +175,89 @@ def test_the_file_works_on_its_own(tmp_path, site):
     assert good.returncode == 0 and "ACCEPTED" in good.stdout and "Not checked: live status" in good.stdout
     bad = run("--intent", "refund")
     assert bad.returncode == 1 and "REJECTED" in bad.stdout
+
+
+# --- where the key is held --------------------------------------------------------------------------
+
+AWS = FakeAws(NOW - 86400)  # attested a day ago: its certificate has expired since, which is normal
+KEY = {"type": "retiqo-lease-key", "alg": "ML-DSA-65", "kid": HOST_A.kid}
+IMAGE, SIGNER = "a0" * 48, "a8" * 48
+
+
+@pytest.fixture
+def aws(monkeypatch):
+    monkeypatch.setattr(verify, "AWS_NITRO_ROOT", AWS.fingerprint)
+    return AWS
+
+
+def test_attested(aws):
+    token, document = HOST_A.sign(claims()), aws.document(KEY)
+    assert check(token).enclave is None
+    enclave = check(token, attestation=document).enclave
+    assert (enclave.image, enclave.signer, enclave.attested_at) == (IMAGE, SIGNER, NOW - 86400)
+    check(token, attestation=document, image=IMAGE.upper(), signer=["00", SIGNER])
+    for wrong in ({"image": "a1" * 48}, {"signer": "a1" * 48}):
+        with pytest.raises(LeaseRejected, match="not the one you expect"):
+            check(token, attestation=document, **wrong)
+
+
+def test_attestations_that_prove_nothing(aws, monkeypatch):
+    token, other = HOST_A.sign(claims()), FakeAws(NOW - 86400, seed=2)
+    zeros = {i: bytes(48) for i in range(16)}
+    late = (NOW + 86400 * 5) * 1000
+    for reason, document in {
+        "another key": aws.document(dict(KEY, kid=HOST_B.kid)),
+        "another key ": aws.document(dict(KEY, type="something-else")),
+        "another key  ": aws.document(b"not json"),
+        "debug mode": aws.document(KEY, pcrs=zeros),
+        "do not come from AWS": other.document(KEY),
+        "chain is broken": aws.document(KEY, cabundle=[aws.der(aws.root), other.der(other.zone)]),
+        "chain is broken ": other.document(KEY, cabundle=[aws.der(aws.root), aws.der(aws.zone)]),
+        "signature is wrong": aws.document(KEY, key=other.key),
+        "not valid when it was made": aws.document(KEY, timestamp=late),
+        # The module's own certificate may not issue another one
+        "one that may not": aws.document(KEY, cabundle=[aws.der(aws.root), aws.der(aws.zone), aws.der(aws.certificate)]),
+        "not valid": aws.document(KEY, cabundle=[aws.der(aws.root)]),
+        "not a COSE_Sign1": b"\x80",
+        "encoding is broken": b"\x84",
+        "encoding is broken ": aws.document(KEY) + b"\x00",
+        "not valid ": aws.document(KEY, cabundle="x"),
+        "no certificate chain": aws.document(KEY, cabundle=[]),
+    }.items():
+        with pytest.raises(LeaseRejected, match=reason.strip()):
+            check(token, attestation=document)
+    monkeypatch.undo()  # the real AWS root
+    with pytest.raises(LeaseRejected, match="do not come from AWS"):
+        check(token, attestation=aws.document(KEY))
+
+
+def test_every_altered_attestation_is_refused(aws):
+    document = aws.document(KEY)
+    unprotected = document.index(b"\xa0", 1)
+    for i in range(0, len(document), 5):
+        if i != unprotected:
+            with pytest.raises(LeaseRejected):
+                verify.verify_attestation(document[:i] + bytes([document[i] ^ 1]) + document[i + 1:], HOST_A.public)
+
+
+def test_attestation_from_the_issuer(aws, site):
+    token = HOST_A.sign(claims(iss=site.issuer))
+    question = "/host/api/lease-key-attestation?kid=" + HOST_A.kid
+    options = dict(issuer=site.issuer, keys=None, attested=True)
+    with pytest.raises(IssuerUnavailable):
+        check(token, **options)
+    site.answers[question] = (200, {"kid": HOST_A.kid, "document": ""})
+    with pytest.raises(LeaseRejected, match="no attestation"):
+        check(token, **options)
+    site.answers[question] = (200, {"kid": HOST_A.kid, "document": b64(aws.document(KEY))})
+    assert check(token, **options).enclave.image == IMAGE
+
+
+def test_a_genuine_document_from_aws():
+    """Made by a real Nitro enclave in 2023; from github.com/evervault/attestation-doc-validation (Apache-2.0)."""
+    text = (Path(__file__).parent / "data" / "aws_attestation_document.b64").read_text()
+    document = base64.b64decode(text)
+    _, pcrs, at = verify._read_attestation(document)
+    assert (at, len(pcrs)) == (1695049410, 16)
+    with pytest.raises(LeaseRejected, match="another key"):  # genuine, but not about a RetiQo key
+        verify.verify_attestation(document, HOST_A.public)

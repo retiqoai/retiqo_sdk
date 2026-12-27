@@ -2,6 +2,16 @@
 
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- **Checking where a lease's key is held:** `verify_lease(..., image=...)` or `signer=...`
+  (`python -m retiqo.verify --image/--signer`) accepts a lease only if AWS attests that an enclave with that image, or
+  signed by that signer, made the key. `--attested` alone shows which enclave it is. Hosts on AWS Nitro serve the
+  attestation from this release on; leases from other hosts are refused when you ask for it, and accepted as before
+  when you don't.
+
 ## 0.3.0
 
 ### Added
