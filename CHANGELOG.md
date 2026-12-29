@@ -2,6 +2,22 @@
 
 # Changelog
 
+## 0.6.0
+
+### Added
+
+- **A ready-made agent for Claude and other MCP clients** (`pip install "retiqo[agent]"`, command `retiqo-agent`, Python 3.11
+  or later). It runs on your computer, keeps the agent's key and its connection, and offers a model the actions that the
+  contract allows your role, and no others. See [retiqo/agent/README.md](retiqo/agent/README.md).
+- **Your company's own limits for that agent:** the lowest or highest value, the latest date, the only words allowed, and
+  actions that a person has to approve. They hold for every model, and the other companies don't learn them.
+- **Models that you run yourself:** `retiqo-agent work` lets a model behind an OpenAI-compatible server, such as vLLM or
+  llama.cpp, work with the agent.
+
+### Fixed
+
+- `get_object_instance_handle` works. It raised `NotImplementedError`.
+
 ## 0.5.0
 
 ### Added

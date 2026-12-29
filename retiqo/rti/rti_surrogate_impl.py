@@ -1352,8 +1352,16 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
 
     async def get_object_instance_handle(self, the_object_name: str) -> int:
         """Get object instance handle from name"""
-        # Placeholder - full implementation needed
-        raise NotImplementedError("get_object_instance_handle not yet fully implemented")
+        try:
+            v = await self._stub.get_object_instance_handle(the_object_name)
+            self._handle_exception(v)
+            if v and len(v) > 2:
+                return int(v[2])
+            raise RTIInternalError("Invalid response from get_object_instance_handle")
+        except (IOError, OSError) as e:
+            raise RTIInternalError(self._exception_io_str) from e
+        except MarshallerException as e:
+            raise RTIInternalError(self._exception_marshaller_str + str(e)) from e
 
     async def get_object_instance_name(self, the_object: int) -> str:
         """Get object instance name from handle"""

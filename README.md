@@ -137,6 +137,10 @@ if __name__ == "__main__":
 See [QUICK_START.md](QUICK_START.md) for a walkthrough of each step, and for how to act under a
 lease.
 
+## An agent without programming
+
+`pipx install "retiqo[agent]"` installs `retiqo-agent` (Python 3.11 or later). It runs on your computer, keeps the agent's key and its connection, and lets Claude or another MCP client do what the contract allows your role. See [retiqo/agent/README.md](retiqo/agent/README.md).
+
 ## Key handling
 
 Each agent's key pair is generated on the client when it is provisioned. Only public values
