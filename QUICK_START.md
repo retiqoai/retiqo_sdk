@@ -95,6 +95,11 @@ await rti.join_state_channel_execution(
 )
 ```
 
+If another company hosts the execution, let the agent check that it runs the contract you accepted. Add
+`contract="<fingerprint>"`, as the portal shows it, or `contract=Path("vendor-selection.scd")` with the file downloaded
+there. If it runs any other version, the agent leaves before it read or wrote any shared state, and `ContractMismatch` is
+raised.
+
 ## 5. Work with shared state
 
 Classes and attributes are addressed by numeric handles. Look them up by their names in your SCD;
@@ -191,6 +196,9 @@ It can also check where the host's signing key is held. Add `signer="<PCR8>"` (o
 version), and the lease is accepted only if AWS attests that an enclave signed by that signer made the key. Get the
 value from the host's operator, separately from any lease. `python -m retiqo.verify --attested` shows which enclave a
 lease's key comes from.
+
+To accept only leases that were issued under rules it knows, the checker adds `contract="<fingerprint>"`, the contract's
+fingerprint from the portal.
 
 If the scope has to say more, or the rule looks at several classes, use JSON and name the objects by
 class: `{"amount": "15000", "bind": {"Decision": "decision-42", "Budget": "q3"}}`. The scope can stay

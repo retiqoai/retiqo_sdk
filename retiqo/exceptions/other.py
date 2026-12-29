@@ -52,3 +52,7 @@ class AsynchronousDeliveryAlreadyDisabled(RTIException):
 class LeaseDenied(RTIException):
     """The host refused to issue, use or revoke a lease. The message carries the reason."""
 
+
+class ContractMismatch(RTIException):
+    """The execution does not run the contract that the agent expects, so the agent did not stay in it."""
+

@@ -86,6 +86,7 @@ from retiqo.exceptions.other import (
     AsynchronousDeliveryAlreadyEnabled,
     AsynchronousDeliveryAlreadyDisabled,
     LeaseDenied,
+    ContractMismatch,
 )
 
 __all__ = [
@@ -165,5 +166,6 @@ __all__ = [
     "AsynchronousDeliveryAlreadyEnabled",
     "AsynchronousDeliveryAlreadyDisabled",
     "LeaseDenied",
+    "ContractMismatch",
 ]
 

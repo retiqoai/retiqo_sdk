@@ -13,9 +13,11 @@ from retiqo.rti.actor_handle_set import ActorHandleSet
 from retiqo.rti.region import Region
 from retiqo.rti.supplied_attributes import SuppliedAttributes
 from retiqo.rti.supplied_parameters import SuppliedParameters
+from retiqo.rti.contract import ContractNames, Expected, expected_fingerprints, parse_contract
 from retiqo.streams.marshaller import Marshaller, MarshallerException
 from retiqo.exceptions import *
 import asyncio
+import json
 
 if TYPE_CHECKING:
     from retiqo.streams.deserializing_stream import DeserializingStream
@@ -30,6 +32,9 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
         self._actor_reference: Optional[ActorSurrogate] = None
         self._callback_task: Optional[asyncio.Task] = None
         self._shutdown_flag = False
+        # What the host said about the execution's contract, once somebody asked: (contract, names), or None from an
+        # older host. A task, so that calls at the same time ask once.
+        self._contract: Optional["asyncio.Task[Any]"] = None
 
         # Exception message constants
         self._exception_marshaller_str = "MarshallerException occurred! "
@@ -315,9 +320,78 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
         state_channel_execution_name: str,
         public_key: bytes,
         actor_reference: ActorSurrogate,
+        contract: Optional[Expected] = None,
     ) -> bytes:
         """Join state channel execution"""
+        expected = expected_fingerprints(contract) if contract is not None else None
+        result = await self._join(actor_type, state_channel_execution_name, public_key, actor_reference)
+        if expected is not None:
+            await self._check_contract(expected)
+        return result
+
+    async def _check_contract(self, expected: List[str]) -> None:
+        """Leave the execution, and raise, unless it runs one of these."""
+        try:
+            running = json.loads(await self.get_contract())
+            problem = None if running["sha256"] in expected else (
+                f"the execution runs contract {running['name']} {running['version'] or ''}".rstrip()
+                + f" with the fingerprint {running['sha256']}, not the one you expect")
+        except UnimplementedService:
+            problem = "this host cannot show which contract an execution runs. It needs an update"
+        except BaseException:
+            await self._leave()
+            raise
+        if problem:
+            await self._leave()
+            raise ContractMismatch(problem)
+
+    async def _leave(self) -> None:
+        try:
+            await self.resign_state_channel_execution(4)  # NO_ACTION: it did nothing yet
+        except RTIException:
+            pass  # The host lets go of it when it disconnects
+
+    # The contract
+
+    async def get_contract(self) -> str:
+        """The contract of the execution, as JSON"""
+        known = await self._known_contract()
+        if known is None:
+            raise UnimplementedService("this host cannot show which contract an execution runs. It needs an update")
+        return json.dumps(known[0])
+
+    async def _known_contract(self) -> Any:
+        if self._actor_reference is None:
+            raise ActorNotExecutionMember("Join an execution first")
+        if self._contract is None:
+            self._contract = asyncio.ensure_future(self._fetch_contract())
+        task = self._contract
+        try:
+            return await asyncio.shield(task)
+        except Exception:
+            if self._contract is task:
+                self._contract = None  # ask again next time
+            raise
+
+    async def _fetch_contract(self) -> Any:
+        contract = parse_contract(await self._directory(self._stub.get_state_channel_definition("")))
+        return (contract, ContractNames(contract)) if contract is not None else None
+
+    async def _names(self) -> Optional[ContractNames]:
+        """The names of the contract, so that not every one is a question to the host. None if it does not tell them."""
+        if self._actor_reference is None:
+            return None
+        try:
+            known = await self._known_contract()
+        except Exception:
+            return None  # The question itself will say what is wrong
+        return known[1] if known is not None else None
+
+    async def _join(
+        self, actor_type: str, state_channel_execution_name: str, public_key: bytes, actor_reference: ActorSurrogate
+    ) -> bytes:
         self._actor_reference = actor_reference
+        self._contract = None
 
         try:
             v = await self._stub.join_state_channel_execution(actor_type, state_channel_execution_name, public_key)
@@ -344,6 +418,7 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
             v = await self._stub.resign_state_channel_execution(resign_action)
             self._handle_exception(v)
             self._actor_reference = None
+            self._contract = None
         except (IOError, OSError) as e:
             raise RTIInternalError(self._exception_io_str) from e
         except MarshallerException as e:
@@ -1077,6 +1152,10 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
     # RTI Support Services
     async def get_object_class_handle(self, the_object_class_name: str) -> int:
         """Get object class handle from name"""
+        names = await self._names()
+        known = names.class_handle("object", the_object_class_name) if names else None
+        if known is not None:
+            return known
         try:
             v = await self._stub.get_object_class_handle(the_object_class_name)
             self._handle_exception(v)
@@ -1091,6 +1170,10 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
 
     async def get_object_class_name(self, the_object_class: int) -> str:
         """Get object class name from handle"""
+        names = await self._names()
+        known = names.class_name("object", the_object_class) if names else None
+        if known is not None:
+            return known
         try:
             v = await self._stub.get_object_class_name(the_object_class)
             self._handle_exception(v)
@@ -1105,6 +1188,10 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
 
     async def get_attribute_handle(self, the_attribute_name: str, which_class: int) -> int:
         """Get attribute handle from name"""
+        names = await self._names()
+        known = names.member_handle("object", the_attribute_name, which_class) if names else None
+        if known is not None:
+            return known
         try:
             v = await self._stub.get_attribute_handle(the_attribute_name, which_class)
             self._handle_exception(v)
@@ -1119,6 +1206,10 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
 
     async def get_attribute_name(self, the_attribute: int, which_class: int) -> str:
         """Get attribute name from handle"""
+        names = await self._names()
+        known = names.member_name("object", the_attribute, which_class) if names else None
+        if known is not None:
+            return known
         try:
             v = await self._stub.get_attribute_name(the_attribute, which_class)
             self._handle_exception(v)
@@ -1133,6 +1224,10 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
 
     async def get_interaction_class_handle(self, the_interaction_class_name: str) -> int:
         """Get interaction class handle from name"""
+        names = await self._names()
+        known = names.class_handle("interaction", the_interaction_class_name) if names else None
+        if known is not None:
+            return known
         try:
             v = await self._stub.get_interaction_class_handle(the_interaction_class_name)
             self._handle_exception(v)
@@ -1147,6 +1242,10 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
 
     async def get_interaction_class_name(self, the_interaction_class: int) -> str:
         """Get interaction class name from handle"""
+        names = await self._names()
+        known = names.class_name("interaction", the_interaction_class) if names else None
+        if known is not None:
+            return known
         try:
             v = await self._stub.get_interaction_class_name(the_interaction_class)
             self._handle_exception(v)
@@ -1161,6 +1260,10 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
 
     async def get_parameter_handle(self, the_parameter_name: str, which_class: int) -> int:
         """Get parameter handle from name"""
+        names = await self._names()
+        known = names.member_handle("interaction", the_parameter_name, which_class) if names else None
+        if known is not None:
+            return known
         try:
             v = await self._stub.get_parameter_handle(the_parameter_name, which_class)
             self._handle_exception(v)
@@ -1175,6 +1278,10 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
 
     async def get_parameter_name(self, the_parameter: int, which_class: int) -> str:
         """Get parameter name from handle"""
+        names = await self._names()
+        known = names.member_name("interaction", the_parameter, which_class) if names else None
+        if known is not None:
+            return known
         try:
             v = await self._stub.get_parameter_name(the_parameter, which_class)
             self._handle_exception(v)

@@ -67,6 +67,23 @@ def test_a_good_lease():
     assert (lease.intent, lease.holder, lease.principal_name, lease.max_uses) == ("pay", "ab" * 20, "Acme", 1)
 
 
+def test_the_contract_it_was_issued_under():
+    sha = "ab" * 32
+    token = HOST_A.sign(claims(contract={"id": "c-1", "sha256": sha}))
+    assert check(token).contract_sha256 == check(token, contract=sha.upper()).contract_sha256 == sha
+    assert check(token, contract=["00" * 32, sha]).contract_id == "c-1"
+    with pytest.raises(LeaseRejected, match="different contract"):
+        check(token, contract="00" * 32)
+    for unusable in (None, "x", {"sha256": 5}, {}):
+        old = HOST_A.sign(claims(contract=unusable))
+        assert check(old).contract_sha256 == ""
+        with pytest.raises(LeaseRejected, match="does not say"):
+            check(old, contract=sha)
+    for nonsense in ("", "abc", []):
+        with pytest.raises(ValueError):
+            check(token, contract=nonsense)
+
+
 @pytest.mark.parametrize("token, options, reason", [
     (HOST_A.sign(claims()), {"now": NOW + 331}, "expired"),
     (HOST_A.sign(claims()), {"now": NOW - 60}, "future"),

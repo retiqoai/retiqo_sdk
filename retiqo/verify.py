@@ -25,6 +25,10 @@ What stays with the caller:
 * A token proves what was authorized, not who presents it. ``lease.holder`` is the agent's address.
 * ``lease.principal_name`` is the name the account gave at sign-up. RetiQo has not verified it.
 
+Under which rules it was issued: a lease names the contract of its execution, by the SHA-256 of the exact text. Give the
+fingerprint you agreed on (``contract=``, ``--contract``) to accept only leases issued under that version. The host signs
+this, so it can be held to it, but it does not prove that the host applied the contract.
+
 Where the signing key is held: give the enclave image (``image=``, ``--image``) or image signer (``signer=``,
 ``--signer``) that you expect, and the lease is accepted only if AWS vouches that such an enclave made its key. The
 host serves a document signed by AWS's hardware, which is checked here against AWS's root certificate. Learn the
@@ -86,6 +90,10 @@ class VerifiedLease:
         self.max_uses = claims["max_uses"]
         self.principal_id = claims["principal"]["id"]
         self.principal_name = claims["principal"].get("name", "")
+        contract = claims.get("contract")
+        contract = contract if isinstance(contract, dict) else {}
+        self.contract_id = _text(contract.get("id"))  #: empty if the host is too old to say
+        self.contract_sha256 = _text(contract.get("sha256")).lower()  #: the fingerprint of the exact contract, or empty
         self.enclave = None  #: the :class:`Enclave` that vouches for the signing key, if that was checked
 
     def __repr__(self):
@@ -106,7 +114,7 @@ class Enclave:
 
 
 def verify_lease(token, *, issuer, intent, scope=None, scope_hash=None, keys=None, live=False, leeway=30,
-                 now=None, attested=False, image=None, signer=None, attestation=None):
+                 now=None, attested=False, image=None, signer=None, attestation=None, contract=None):
     """Return the lease if ``token`` is a genuine, unexpired lease from ``issuer``, else raise LeaseRejected.
 
     :param token: the lease's ``token``
@@ -124,7 +132,9 @@ def verify_lease(token, *, issuer, intent, scope=None, scope_hash=None, keys=Non
     :param image: the enclave image (PCR0, hex) to require, or several. Implies ``attested``
     :param signer: the enclave image signer (PCR8, hex) to require, or several. Implies ``attested``
     :param attestation: the attestation document, if you already have it (see :func:`fetch_attestation`)
+    :param contract: the fingerprint (SHA-256, hex) of the contract the lease must have been issued under, or several
     """
+    contracts = _fingerprints(contract)
     issuer = _issuer(issuer)
     header, claims, signed, signature = _parse(token)
     if header.get("alg") != ALGORITHM or header.get("typ") != TOKEN_TYPE or "crit" in header:
@@ -149,6 +159,9 @@ def verify_lease(token, *, issuer, intent, scope=None, scope_hash=None, keys=Non
         scope_hash = _scope_hash(lease.intent, lease.execution_id, scope)
     if scope_hash is not None and lease.scope_hash.lower() != scope_hash.lower():
         raise LeaseRejected("the lease was issued for a different scope")
+    if contracts and lease.contract_sha256 not in contracts:
+        raise LeaseRejected("the lease was issued under a different contract (%s)" % lease.contract_sha256
+                            if lease.contract_sha256 else "the lease does not say under which contract it was issued")
     if attested or image or signer or attestation is not None:
         if attestation is None:
             attestation = fetch_attestation(issuer, header["kid"])
@@ -158,6 +171,19 @@ def verify_lease(token, *, issuer, intent, scope=None, scope_hash=None, keys=Non
         if status != "valid":
             raise LeaseRejected("the issuer says the lease is %s" % status)
     return lease
+
+
+def _text(value):
+    return value if isinstance(value, str) else ""
+
+
+def _fingerprints(contract):
+    if contract is None:
+        return []
+    out = [str(one).strip().lower() for one in ([contract] if isinstance(contract, str) else contract)]
+    if not out or any(len(one) != 64 or set(one) - set("0123456789abcdef") for one in out):
+        raise ValueError("contract must be a contract's fingerprint: 64 characters, 0-9 and a-f")
+    return out
 
 
 def fetch_keys(issuer):
@@ -513,6 +539,8 @@ def main(argv=None):
                         help="also require that an AWS Nitro enclave vouches for the signing key, and show which")
     parser.add_argument("--image", action="append", metavar="PCR0", help="require this enclave image (repeat for several)")
     parser.add_argument("--signer", action="append", metavar="PCR8", help="require this enclave image signer")
+    parser.add_argument("--contract", action="append", metavar="SHA256",
+                        help="require that it was issued under the contract with this fingerprint (repeat for several)")
     args = parser.parse_args(argv)
     try:
         keys = None
@@ -521,7 +549,7 @@ def main(argv=None):
                 keys = json.load(f)
         lease = verify_lease(_read_token(args.lease), issuer=args.issuer, intent=args.intent, scope=args.scope,
                              scope_hash=args.scope_hash, keys=keys, live=args.live,
-                             attested=args.attested, image=args.image, signer=args.signer)
+                             attested=args.attested, image=args.image, signer=args.signer, contract=args.contract)
     except LeaseRejected as e:
         print("REJECTED: %s" % _show(e))
         return 1
@@ -532,6 +560,7 @@ def main(argv=None):
     for label, value in (("lease", lease.id), ("allows", lease.intent), ("scope hash", lease.scope_hash),
                          ("principal", "%s (%s; name not verified)" % (lease.principal_name or "no name", lease.principal_id)),
                          ("agent", lease.holder), ("execution", lease.execution_id),
+                         ("contract", lease.contract_sha256 or "not stated"),
                          ("consensus", lease.consensus_id or "none"), ("uses", lease.max_uses),
                          ("issued", _utc(lease.issued_at)), ("expires", _utc(lease.expires_at)),
                          ("issuer", lease.issuer)):
@@ -541,7 +570,7 @@ def main(argv=None):
         lines.append("  %-11s %s" % ("image", lease.enclave.image))
         lines.append("  %-11s %s" % ("signer", lease.enclave.signer or "none"))
     unchecked = [name for name, given in (("intent", args.intent), ("scope", args.scope or args.scope_hash),
-                                          ("live status", args.live),
+                                          ("live status", args.live), ("contract", args.contract),
                                           ("where the key is held", lease.enclave),
                                           ("whose enclave it is (--image or --signer)",
                                            args.image or args.signer or not lease.enclave)) if not given]

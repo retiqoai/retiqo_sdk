@@ -147,6 +147,10 @@ class RTISurrogateStub:
         """Get state channel executions"""
         return await self._session.send_void_recv_object(self.Method_getStateChannelExecutions)
 
+    async def get_state_channel_definition(self, contract_id: str) -> Optional[List[Any]]:
+        """A contract's text, or without an id the contract of the caller's execution with its handles"""
+        return await self._session.send_object_recv_object(self.Method_getStateChannelDefinition, contract_id, True)
+
     async def join_state_channel_execution(
         self, actor_type: str, execution_name: str, public_key: bytes
     ) -> Optional[List[Any]]:

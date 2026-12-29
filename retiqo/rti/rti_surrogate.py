@@ -11,6 +11,7 @@ from retiqo.rti.actor_handle_set import ActorHandleSet
 from retiqo.rti.region import Region
 from retiqo.rti.supplied_attributes import SuppliedAttributes
 from retiqo.rti.supplied_parameters import SuppliedParameters
+from retiqo.rti.contract import Expected
 from retiqo.exceptions import UnimplementedService
 
 
@@ -43,8 +44,15 @@ class RTISurrogate(ABC):
         state_channel_execution_name: str,
         public_key: bytes,
         actor_reference: ActorSurrogate,
+        contract: Optional[Expected] = None,
     ) -> bytes:
-        """Join a state channel execution"""
+        """Join a state channel execution
+
+        :param contract: the contract that the execution must run: its fingerprint from the portal, or the
+            ``pathlib.Path`` of the file downloaded there. Several mean: any of these. If the execution runs another one,
+            the agent leaves again before it read or wrote any shared state, and ContractMismatch is raised. Without it,
+            nothing is checked here.
+        """
         pass
 
     @abstractmethod
@@ -582,6 +590,12 @@ class RTISurrogate(ABC):
     # dict of device_id, role, custodian and verified. The author is fixed for the object's life;
     # ownership transfers don't change it, so trust a record's values only while every owner is
     # its author or a custodian.
+
+    async def get_contract(self) -> str:
+        """The contract that the caller's execution runs, as JSON: id, name, version, scd (its exact text), sha256 (the
+        fingerprint, computed here from that text), and the handles of its names in object_classes and
+        interaction_classes. Raises UnimplementedService with a host from before it."""
+        raise UnimplementedService("get_contract is not supported by this client")
 
     async def get_object_info(self, the_object: int) -> str:
         """Who registered an object of the caller's execution, as ObjectInfo JSON. Raises

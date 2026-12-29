@@ -2,6 +2,24 @@
 
 # Changelog
 
+## 0.5.0
+
+### Added
+
+- **Checking the contract an execution runs:** `join_state_channel_execution(..., contract=...)` takes the fingerprint of
+  the contract you agreed to, or the `Path` of the file downloaded from the portal. If the execution runs another version,
+  the agent leaves at once and `ContractMismatch` is raised. `contract_fingerprint` computes the fingerprint of a file.
+- `get_contract()` returns the contract of the execution, with its text and the handles of all its names.
+- **Leases name their contract:** `verify_lease(..., contract=...)` and `python -m retiqo.verify --contract` accept a lease
+  only if it was issued under that version. `lease.contract_sha256` says which one it was.
+
+### Changed
+
+- **Joining is faster.** The handles of a contract's names now come in one answer instead of one call each.
+
+These need a host from December 28, 2026 or later. With an older one everything else works as before, and asking for a
+contract check fails instead of passing.
+
 ## 0.4.1
 
 ### Fixed
