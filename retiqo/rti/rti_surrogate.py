@@ -45,9 +45,12 @@ class RTISurrogate(ABC):
         public_key: bytes,
         actor_reference: ActorSurrogate,
         contract: Optional[Expected] = None,
+        role: Optional[str] = None,
     ) -> bytes:
         """Join a state channel execution
 
+        :param role: which of its roles the agent takes in this execution. Needed only if it has several that the contract
+            knows. The host refuses a role that the agent was not given in the portal.
         :param contract: the contract that the execution must run: its fingerprint from the portal, or the
             ``pathlib.Path`` of the file downloaded there. Several mean: any of these. If the execution runs another one,
             the agent leaves again before it read or wrote any shared state, and ContractMismatch is raised. Without it,

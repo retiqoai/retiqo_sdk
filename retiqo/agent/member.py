@@ -268,7 +268,8 @@ class Member:
     async def _join(self) -> None:
         self._reset()
         await self._call(self._rti.join_state_channel_execution(
-            self.profile.settings["agent_name"], self.execution, self._public_key, _Actor(self), contract=self.view.sha256), 60)
+            self.profile.settings["agent_name"], self.execution, self._public_key, _Actor(self), contract=self.view.sha256,
+            role=self.view.role), 60)
         self.me = json.loads(await self._call(self._rti.get_self()))
         if self.me["role"] != self.view.role:
             await self._call(self._rti.resign_state_channel_execution(4))

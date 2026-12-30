@@ -9,8 +9,10 @@ import pytest
 
 from retiqo import ActorNotExecutionMember, ContractMismatch, RTIInternalError, contract_fingerprint
 from retiqo.exceptions import UnimplementedService
+from retiqo.rti.rti_exceptions import RTIExceptions
 from retiqo.rti.rti_surrogate_impl import RTISurrogateImpl
 from retiqo.rti.rti_surrogate_stub import RTISurrogateStub
+from retiqo.streams.marshaller import MarshallerException
 
 SCD = '{"name": "Payments", "version": "2"}'
 SHA = hashlib.sha256(SCD.encode()).hexdigest()
@@ -162,3 +164,67 @@ def test_a_failed_question_is_asked_again():
         assert await rti.get_object_class_handle("ObjectRoot.Invoice") == 100
         assert await rti.get_object_class_handle("ObjectRoot.Invoice") == 2
     run(check())
+
+
+# --- which role the agent takes -------------------------------------------------------------------------------------------
+
+class RoleHost(Host):
+    """A host whose agent has some roles, or an older one that knows only the first."""
+
+    def __init__(self, *has, older=False):
+        super().__init__()
+        self.has, self.older, self.role = has, older, None
+
+    async def send_object_recv_object(self, method, value, primitive=False):
+        if method != RTISurrogateStub.Method_joinStateChannelExecution:
+            return await super().send_object_recv_object(method, value, primitive)
+        wanted = value[3] if len(value) > 3 else None
+        if wanted and self.older:
+            raise MarshallerException("no such method")
+        if wanted and wanted not in self.has:
+            return [RTIExceptions.Exception_RTIinternalError, f"This agent does not have the role {wanted}"]
+        self.role = wanted or self.has[0]
+        return [0, "", b"token"]
+
+    async def send_void_recv_object(self, method):
+        assert method == RTISurrogateStub.Method_getSelf
+        return [0, "", json.dumps({"role": self.role})]
+
+    @property
+    def left(self):
+        return self.count(RTISurrogateStub.Method_resignStateChannelExecution)
+
+
+def test_an_agent_takes_one_of_its_roles():
+    host = RoleHost("buyer", "auditor")
+    assert run(join(agent(host), role=" Auditor ")) == b"token" and host.role == "auditor"
+    host = RoleHost("buyer", "auditor")
+    run(join(agent(host)))
+    assert host.role == "buyer" and not host.left
+
+
+def test_the_host_decides_about_the_role():
+    host = RoleHost("buyer")
+    with pytest.raises(RTIInternalError, match="does not have the role auditor"):
+        run(join(agent(host), role="auditor"))
+    assert host.role is None
+
+
+def test_a_failure_at_a_host_with_several_roles_is_not_taken_for_an_older_host():
+    class Shaky(RoleHost):
+        async def send_object_recv_object(self, method, value, primitive=False):
+            if len(value) > 3:
+                raise MarshallerException("error 9")
+            return [RTIExceptions.Exception_RTIinternalError, "This agent has several roles. It must say which one it takes"]
+
+    with pytest.raises(RTIInternalError, match="error 9"):
+        run(join(agent(Shaky("buyer", "auditor")), role="buyer"))
+
+
+def test_an_older_host_gives_only_the_first_role():
+    host = RoleHost("buyer", "auditor", older=True)
+    assert run(join(agent(host), role="buyer")) == b"token" and not host.left
+    host = RoleHost("buyer", "auditor", older=True)
+    with pytest.raises(RTIInternalError, match="has the role buyer here, not auditor.*needs an update"):
+        run(join(agent(host), role="auditor"))
+    assert host.left

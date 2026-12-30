@@ -152,10 +152,12 @@ class RTISurrogateStub:
         return await self._session.send_object_recv_object(self.Method_getStateChannelDefinition, contract_id, True)
 
     async def join_state_channel_execution(
-        self, actor_type: str, execution_name: str, public_key: bytes
+        self, actor_type: str, execution_name: str, public_key: bytes, role: Optional[str] = None
     ) -> Optional[List[Any]]:
         """Join state channel execution"""
         v = [actor_type, execution_name, public_key]
+        if role:
+            v.append(role)
         return await self._session.send_object_recv_object(self.Method_joinStateChannelExecution, v, False)
 
     async def resign_state_channel_execution(self, resign_action: int) -> Optional[List[Any]]:

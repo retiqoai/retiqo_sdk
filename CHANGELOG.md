@@ -14,6 +14,10 @@
 - **Models that you run yourself:** `retiqo-agent work` lets a model behind an OpenAI-compatible server, such as vLLM or
   llama.cpp, work with the agent.
 
+- **An agent can have several roles.** In an execution it has the one that the contract knows. If the contract knows several
+  of them, say which: `join_state_channel_execution(..., role="buyer")`. The host refuses a role that the agent was not
+  given in the portal. This needs a host from December 29, 2026 or later; with an older one an agent has only its first role.
+
 ### Fixed
 
 - `get_object_instance_handle` works. It raised `NotImplementedError`.

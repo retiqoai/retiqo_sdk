@@ -321,13 +321,39 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
         public_key: bytes,
         actor_reference: ActorSurrogate,
         contract: Optional[Expected] = None,
+        role: Optional[str] = None,
     ) -> bytes:
         """Join state channel execution"""
         expected = expected_fingerprints(contract) if contract is not None else None
-        result = await self._join(actor_type, state_channel_execution_name, public_key, actor_reference)
+        wanted = role.strip().lower() if role else None
+        try:
+            result = await self._join(actor_type, state_channel_execution_name, public_key, actor_reference, wanted)
+        except RTIInternalError as e:
+            if not wanted or not isinstance(e.__cause__, MarshallerException):
+                raise
+            # A host from before agents had several roles does not know this call. There an agent has just one role
+            try:
+                result = await self._join(actor_type, state_channel_execution_name, public_key, actor_reference)
+            except RTIInternalError as again:
+                # It does know several roles, so the first call failed for a reason of its own
+                raise (e if "must say which one" in str(again) else again) from None
+        if wanted:
+            await self._check_role(wanted)
         if expected is not None:
             await self._check_contract(expected)
         return result
+
+    async def _check_role(self, wanted: str) -> None:
+        """Leave the execution, and raise, unless the agent has this role."""
+        try:
+            has = json.loads(await self.get_self())["role"]
+        except BaseException:
+            await self._leave()
+            raise
+        if has != wanted:
+            await self._leave()
+            raise RTIInternalError(f"The agent has the role {has} here, not {wanted}. This host gives an agent only its first "
+                                   "role. It needs an update")
 
     async def _check_contract(self, expected: List[str]) -> None:
         """Leave the execution, and raise, unless it runs one of these."""
@@ -388,13 +414,14 @@ class RTISurrogateImpl(RTISurrogate, RTIExceptions):
         return known[1] if known is not None else None
 
     async def _join(
-        self, actor_type: str, state_channel_execution_name: str, public_key: bytes, actor_reference: ActorSurrogate
+        self, actor_type: str, state_channel_execution_name: str, public_key: bytes, actor_reference: ActorSurrogate,
+        role: Optional[str] = None,
     ) -> bytes:
         self._actor_reference = actor_reference
         self._contract = None
 
         try:
-            v = await self._stub.join_state_channel_execution(actor_type, state_channel_execution_name, public_key)
+            v = await self._stub.join_state_channel_execution(actor_type, state_channel_execution_name, public_key, role)
             if v is None:
                 raise RTIInternalError("No response from join")
 
