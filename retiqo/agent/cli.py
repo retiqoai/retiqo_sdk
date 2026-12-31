@@ -92,6 +92,12 @@ async def setup(options) -> int:
     before = profile.load().settings if profile.exists() else None
     if before and before["app_id"] != settings["app_id"]:
         raise ProfileError(f"There is an agent {profile.name} for another application. Give this one a name: --agent <name>")
+    if options.file and before and before["role"] != settings["role"] and not options.new_token:
+        # An invitation is for one role, and an agent of an invited company belongs to one invitation
+        raise ProfileError(
+            f"There is an agent {profile.name} on this computer already, in the role {before['role']}. This file is for the role "
+            f"{settings['role']}, which needs an agent of its own.\nGive it a name: --agent {settings['role'][:40].replace('_', '-')}\n"
+            "Or, to replace the one that is there, add --new-token")
     settings["agent_name"] = options.name or (before or {}).get("agent_name") or f"{settings['role']} agent"
     view = RoleView(contract, settings["role"])  # before the token is used up
     if profile.key() is None or options.new_token:
@@ -340,7 +346,8 @@ async def work(options) -> int:
     path = Path(options.instructions).expanduser()
     if not path.is_file() or not path.read_text(encoding="utf-8").strip():
         raise ProfileError(f"There are no instructions in {path}. Write there what your company wants, as you would for a new colleague")
-    model = Model(options.model_url, options.model, os.environ.get("RETIQO_MODEL_KEY", ""), options.timeout)
+    model = Model(options.model_url, options.model, os.environ.get("RETIQO_MODEL_KEY", ""), options.timeout,
+                  options.max_tokens)
     worker = Worker(profile, model, path.read_text(encoding="utf-8"), options.dry_run, options.max_actions,
                     lambda text: print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {_plain(text)}", flush=True))
     now = Limits.load(profile, profile.view())
@@ -401,6 +408,7 @@ def main(arguments: Optional[List[str]] = None) -> int:
     c.add_argument("--instructions", required=True, metavar="FILE", help="what your company wants, in plain words")
     c.add_argument("--dry-run", action="store_true", help="only show what the model would do")
     c.add_argument("--max-actions", type=int, default=30, metavar="N", help="pause after so many actions within an hour (30)")
+    c.add_argument("--max-tokens", type=int, default=4000, metavar="N", help="longest answer of the model, with what it thinks (4000)")
     c.add_argument("--timeout", type=float, default=300, metavar="SECONDS", help="for one answer of the model (300)")
     command("start", start, "Start an agent in the background")
     command("stop", stop, "Stop an agent")

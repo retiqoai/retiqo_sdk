@@ -139,7 +139,21 @@ class Tools:
         for key, value in given.items():
             if definition["properties"][key]["type"] == "string":
                 given[key] = _value(key, value)
+        owner = self.writes.get(name)
+        if owner in self.view.classes:
+            for key in set(given) & set(self.view.classes[owner].attributes):
+                self._almost(owner, key, given[key])
         return given
+
+    def _almost(self, cls: str, attribute: str, value: str) -> None:
+        """"APPROVE: all sites are fine" reads like an approval, and for the host it is none."""
+        words = [w for w in self.view.compared_with(cls, attribute) if re.search(r"[^\W\d]", w)]  # 1 and 1.5 are two numbers
+        if value in words:
+            return
+        for word in words:
+            if re.match(re.escape(word) + r"(?![\w-])", value.strip(" \"'*"), re.IGNORECASE):
+                raise Refused(f"Nothing was written. For {attribute} the contract looks for exactly {json.dumps(word)}, and {json.dumps(value[:80])} "
+                              f"would not count as that. If you mean it, give {json.dumps(word)} and nothing else. If not, begin with another word.")
 
     async def run(self, member: Member, name: str, given: Dict[str, Any]) -> Dict[str, Any]:
         await member.settled(10)

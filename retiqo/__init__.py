@@ -4,7 +4,7 @@
 RetiQo Python SDK: trusted shared state for multi-agent systems
 """
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 __author__ = "Loreum Digital Inc"
 
 from retiqo.rti.rti_surrogate import RTISurrogate

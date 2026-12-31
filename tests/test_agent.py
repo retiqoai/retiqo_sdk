@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -85,6 +86,20 @@ def test_a_model_learns_what_the_rules_look_for():
     assert 'Everybody agreed (Order.placed is "yes"; not (Order.stopped is "yes"); ' in text
     assert "Order.placed, Order.agreed, you come from different companies" in text
     assert tool("supplier", "lease_ship")["inputSchema"]["required"] == ["Order", "Offer"]
+
+
+def test_almost_what_a_rule_looks_for_is_refused():
+    tools = Tools(RoleView(SCD, "buyer"))
+    for value in ("yes: all agreed", "YES", "Yes.", '"yes"', " yes", "yes, but later"):
+        with pytest.raises(Refused, match='exactly "yes"'):
+            tools.prepare("update_Order", {"object": "O", "placed": value})
+    for value in ("yes", "no", "yesterday", "yes-no", "REJECT: yes is wrong", "not yes"):
+        assert tools.prepare("update_Order", {"object": "O", "placed": value})["placed"] == value
+    assert tools.prepare("update_Order", {"object": "O", "item": "yes: whatever"})  # no rule looks at it
+    assert tools.prepare("send_Question", {"text": "yes: why?"})
+    scd = json.loads(SCD)
+    scd["predicates"][0]["definition"] = {"entity": "Order", "attribute": "placed", "equals": "1"}
+    assert Tools(RoleView(json.dumps(scd), "buyer")).prepare("update_Order", {"object": "O", "placed": "1.5"})
 
 
 def test_names_are_fit_for_mcp_and_unique():
@@ -202,6 +217,17 @@ def test_setup_with_the_file_of_the_portal(tmp_path, enroll, capsys):
     new = {"name": "Pump order", "sha256": hashlib.sha256(text.encode()).hexdigest(), "scd": text}
     assert main(["setup", setup_file(tmp_path, contract=new)]) == 0
     assert len(enroll) == 1 and Profile("pump-order").load().view().version == "3"
+
+
+def test_the_file_of_another_role_needs_another_agent(tmp_path, enroll, capsys):
+    assert main(["setup", setup_file(tmp_path)]) == 0
+    before = Profile("pump-order").load().settings
+    assert main(["setup", setup_file(tmp_path, role="buyer")]) == 1
+    assert "--agent buyer" in capsys.readouterr().err and Profile("pump-order").load().settings == before and len(enroll) == 1
+    assert main(["setup", setup_file(tmp_path, role="buyer"), "--agent", "buyer"]) == 0
+    assert Profile("buyer").load().settings["role"] == "buyer" and len(enroll) == 2
+    assert main(["setup", setup_file(tmp_path, role="buyer"), "--new-token"]) == 0
+    assert Profile("pump-order").load().settings["role"] == "buyer" and len(enroll) == 3
 
 
 @pytest.mark.parametrize("changes, reason", [
@@ -383,6 +409,74 @@ def test_answers_of_different_servers():
     assert work.said({"content": "<think>secret</think> Done."}) == "Done." and work.said({"content": "<think>cut"}) == ""
 
 
+@pytest.mark.parametrize("server, sent", [
+    ("vllm", [{"max_tokens": 4000}]),
+    ("openai", [{"max_tokens": 4000}, {"max_completion_tokens": 4000}, {"max_completion_tokens": 4000}]),
+    ("picky", [{"max_tokens": 4000}, {}, {}]),
+])
+async def test_an_answer_has_an_end(server, sent):
+    from aiohttp import web
+    seen = []
+
+    async def chat(request):
+        limit = {k: v for k, v in (await request.json()).items() if "tokens" in k}
+        seen.append(limit)
+        if server == "openai" and "max_tokens" in limit:
+            return web.json_response({"error": {"message": "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."}}, status=400)
+        if server == "picky" and limit:
+            return web.json_response({"error": {"message": "unknown field max_tokens"}}, status=400)
+        return web.json_response({"choices": [{"message": {"content": "la la la"}, "finish_reason": "length"}], "usage": {"completion_tokens": 4000}})
+    app = web.Application()
+    app.router.add_post("/v1/chat/completions", chat)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        model = work.Model(f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/v1", "m")
+        assert (await model.complete([], []))["content"] == "la la la"
+        assert model.last == ", 4000 tokens. It was cut off there (--max-tokens)"
+        if server != "vllm":
+            await model.complete([], [])
+    finally:
+        await runner.cleanup()
+    assert seen == sent
+
+
+@pytest.mark.parametrize("status", [400, 500])
+async def test_a_server_without_forms(status):
+    from aiohttp import web
+    seen = []
+
+    async def chat(request):
+        body = await request.json()
+        seen.append(sorted(body))
+        if "response_format" in body:
+            return web.json_response({"error": {"message": "unsupported"}}, status=status)
+        return web.json_response({"choices": [{"message": {"content": "{}"}}]})
+    app = web.Application()
+    app.router.add_post("/v1/chat/completions", chat)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        model = work.Model(f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/v1", "m")
+        await model.complete([], [], {"type": "object"})
+        await model.complete([], [], {"type": "object"})
+    finally:
+        await runner.cleanup()
+    assert ["response_format" in b for b in seen] == [True, False, False] and not any("tools" in b for b in seen)
+
+
+async def test_a_slow_answer_is_shown(worker, monkeypatch):
+    monkeypatch.setattr(work, "SLOW", -1)
+    w = worker({"content": "NOTHING TO DO"})
+    w.model.last = ", 4000 tokens"
+    await w._episode(STATE, [])
+    assert w.told[0] == "script took 0 seconds for one answer, 4000 tokens"
+
+
 def test_a_key_does_not_travel_unencrypted():
     work.Model("http://localhost:8000/v1", "m", "key")
     work.Model("https://models.example/v1", "m", "key")
@@ -395,10 +489,11 @@ class Script:
     name = "script"
 
     def __init__(self, *answers):
-        self.answers, self.seen = list(answers), []
+        self.answers, self.seen, self.forms = list(answers), [], []
 
-    async def complete(self, messages, tools):
+    async def complete(self, messages, tools, form=None):
         self.seen.append(json.loads(json.dumps(messages)))
+        self.forms.append(form is not None)
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -434,10 +529,200 @@ async def test_a_model_acts_and_remembers(worker, daemon):
     assert [name for name, _ in daemon.host.sent] == ["O-9"]
     assert "Offer at 640." in w.model.seen[0][0]["content"]
     assert w.model.seen[1][-1]["role"] == "tool"
-    again = worker({"content": "Nothing."})
+    again = worker({"content": "NOTHING TO DO"})
     again.notes = w.notes
     await again._episode(STATE, [])
     assert "Offered 640." in again.model.seen[0][1]["content"]
+
+
+def decide(action, reason="Because.", **arguments):
+    return {"content": json.dumps({"reason": reason, "action": action, "arguments": arguments})}
+
+
+async def test_a_model_that_only_talks_has_to_answer_in_a_form(worker, daemon):
+    w = worker({"content": "The price is still missing. I wrote it."}, decide("create_Offer", "640 was agreed.", **OFFER), decide("none", "All done."))
+    await w._episode(STATE, [])
+    assert [name for name, _ in daemon.host.sent] == ["O-9"] and not w._unsettled and w.model.forms == [False, True, True]
+    assert work.ONLY_WORDS in w.model.seen[1][-1]["content"] and "- create_Offer: " in w.model.seen[1][-1]["content"]
+    assert w.told[1] == "because: 640 was agreed." and w.told[-1] == "All done." and w.notes[-1]["note"] == "All done."
+    # From then on at once, and the same decision a second time is the end
+    w.model.answers = [decide("create_Offer", **{**OFFER, "object": "O-10"})] * 2
+    await w._episode(STATE, [])
+    assert [name for name, _ in daemon.host.sent] == ["O-9", "O-10"] and w.model.forms[3:] == [True, True]
+    # A server that does not hold the model to the form
+    w.model.answers = [{"content": "I did it."}, {"content": "```json\n" + decide("none")["content"] + "\n```"}]
+    await w._episode(STATE, [])
+    assert "not a decision" in w.model.seen[-1][-1]["content"] and not w._unsettled
+    w.model.answers = [{"content": "I did it."}, {"content": "Really."}]
+    await w._episode(STATE, [])
+    assert w._unsettled and len(daemon.host.sent) == 2
+    w = worker({"content": "<think>price?</think>Nothing to do."})
+    await w._episode(STATE, [])
+    assert not w._unsettled and len(w.model.seen) == 1 and not w._by_form
+
+
+async def test_nothing_to_do_below_a_summary_is_not_believed(worker, daemon):
+    open_one = {"connection": "connected", "objects": [
+        {"object": "O-9", "class": "Offer", "values": {}, "no_value_yet": ["price"], "you_can_write": ["price"]}]}
+    for state, text in ((open_one, "**Summary** The price is missing, 640 applies.\n\nNOTHING TO DO"), (open_one, "NOTHING TO DO"),
+                        (STATE, "I offered 640. Nothing to do now.")):
+        w = worker({"content": text}, decide("create_Offer", **OFFER), decide("none"))
+        await w._episode(state, [])
+        assert w._by_form and daemon.host.sent.pop()[0] == "O-9"
+    # A model may decline: after a second look it is believed
+    w = worker({"content": "NOTHING TO DO"}, decide("none"), decide("none"))
+    await w._episode(open_one, [])
+    assert w._unsettled
+    await w._episode(open_one, [])
+    assert not w._unsettled
+    w = worker({"content": "**Nothing to do.**"})
+    await w._episode(STATE, [])
+    assert not w._by_form and not w._unsettled
+
+
+async def test_a_model_that_stops_half_way_is_reminded(worker):
+    state = {"connection": "connected", "objects": [
+        {"object": n, "class": "Offer", "values": {}, "no_value_yet": ["price", "date", "theirs"], "you_can_write": ["price", "date"]}
+        for n in ("O-1", "O-2")]}
+
+    def update(**values):
+        return {"tool_calls": [{"id": "1", "type": "function", "function": {
+            "name": "update_Offer", "arguments": json.dumps({"object": "O-1", **values})}}]}
+
+    async def ask(tool, arguments):
+        sent.append(arguments)
+        return {}
+
+    words, sent = {"content": "I wrote the price."}, []
+    # It goes on after the reminder, which names this object alone
+    w = worker(update(price="1"), words, update(date="2"), words)
+    w._ask = ask
+    await w._episode(state, [])
+    assert [list(a) for a in sent] == [["object", "price"], ["object", "date"]] and not w._unsettled and not w._by_form
+    assert "- O-1: date\n" in w.model.seen[2][-1]["content"] and "O-2" not in w.model.seen[2][-1]["content"]
+    # It does not: one reminder, then a second look
+    w = worker(update(price="1"), words, words)
+    w._ask = ask
+    await w._episode(state, [])
+    assert len(w.model.seen) == 3 and w._unsettled
+    # In a form, a no is believed. The same decision again is no answer
+    for second in (decide("none"), decide("update_Offer", object="O-1", price="1")):
+        w = worker(decide("update_Offer", object="O-1", price="1"), second, decide("none"))
+        w._ask, w._by_form = ask, True
+        await w._episode(state, [])
+        assert "- O-1: date\n" in w.model.seen[2][-1]["content"] and not w._unsettled
+    w.model.answers = [decide("update_Offer", object="O-1", price="1"), decide("none")]
+    await w._episode(state, [])
+    assert not w.model.answers and not w._unsettled
+
+
+def test_the_form_has_every_action(profile):
+    tools = Tools(profile.view()).list
+    choices = work.as_form(tools)["anyOf"]
+    assert [c["properties"]["action"]["enum"][0] for c in choices] == [t["name"] for t in tools if t["name"] != "wait_for_changes"] + ["none"]
+    assert all(list(c["properties"]) == ["reason", "action", "arguments"] for c in choices)
+    assert work.decision_in(decide("overview", object="O-1"), "1")["call"]["arguments"] == {"object": "O-1"}
+    for text in ("", "words", "{", "[1]", '{"action": "overview", "arguments": "x"}', '{"reason": "x"}'):
+        assert work.decision_in({"content": text}, "1")["call"]["problem"], text
+
+
+async def test_it_looks_again_although_nothing_changed(worker, daemon, monkeypatch):
+    clock = [1000.0]
+
+    class Time:
+        strftime, localtime, time = staticmethod(time.strftime), staticmethod(time.localtime), staticmethod(time.time)
+        monotonic = staticmethod(lambda: clock[0])
+    monkeypatch.setattr(work, "time", Time)
+    state = {"connection": "connected", "latest_change": 1, "objects": [
+        {"object": "S-1", "class": "Offer", "values": {}, "no_value_yet": ["price"], "you_can_write": ["price"]}]}
+    w = worker({"content": "Somebody should do it."}, *[decide("none")] * 4)
+    real, waited = w._ask, []
+
+    class End(Exception):
+        pass
+
+    async def ask(tool, arguments):
+        if tool == "wait_for_changes":
+            waited.append(arguments["seconds"])
+            clock[0] += arguments["seconds"]
+            if clock[0] > 2000:
+                raise End
+            arguments = {**arguments, "seconds": 0}
+        return state if tool == "overview" else await real(tool, arguments)
+    w._ask = ask
+    with pytest.raises(End):
+        await w.run()
+    assert len(w.model.seen) == 3  # at the start, once more in the form, and a second look that confirms it
+    assert waited[:3] == [0, 21, 45] and waited[-1] == 45
+    assert [n["note"] for n in w.notes] == ["Because."]  # not what it only talked about
+
+
+async def test_work_says_why_it_waits(worker):
+    w = worker()
+    lines = ["starting", "waiting: O is not open yet", "waiting: O is not open yet", "problem: another contract", "connected: in O", "connected: in O"]
+
+    class End(Exception):
+        pass
+
+    async def ask(tool, arguments):
+        if tool == "overview":
+            return {"connection": "connected", "objects": []}
+        if not lines:
+            raise End
+        return {"connection": lines.pop(0), "latest_change": 1, "changes": []}
+
+    async def nothing(*_):
+        pass
+    w._ask, w._episode = ask, nothing
+    real = asyncio.sleep
+    work.asyncio.sleep, before = (lambda _: real(0)), work.asyncio.sleep
+    try:
+        with pytest.raises(End):
+            await w.run()
+    finally:
+        work.asyncio.sleep = before
+    assert w.told[1:] == ["not in the execution. waiting: O is not open yet", "not in the execution. problem: another contract",
+                          "the agent is connected: in O"]
+
+
+async def test_a_model_is_told_what_is_missing(worker):
+    state = {"connection": "connected", "objects": [
+        {"object": "S-1", "class": "SignOff", "values": {"mode": "shadow"}, "no_value_yet": ["ours", "theirs"], "you_can_write": ["ours"]},
+        {"object": "S-2", "class": "SignOff", "values": {"ours": "x"}, "no_value_yet": ["theirs"], "you_can_write": ["ours"]}]}
+    w = worker({"content": "Something is missing."}, decide("none"))
+    await w._episode(state, [])
+    for messages in w.model.seen:
+        assert messages[-1]["content"].count("\n- S-") == 1 and "- S-1: ours\n  The object says: {\"mode\": \"shadow\"}" in messages[-1]["content"]
+    assert work._missing(STATE) == ""
+    many = {"objects": [{**state["objects"][0], "object": f"S-{i}"} for i in range(9)]}
+    assert work._missing(many).endswith("and 4 older ones") and "S-8" in work._missing(many) and "S-3:" not in work._missing(many)
+
+
+def big_state(count):
+    def one(i, **more):
+        return {"object": f"O-{i}", "class": "Offer", "values": {"price": "1", "note": "x" * 300}, "registered_by": "Acme", **more}
+    return {"connection": "connected", "objects": [one(i, **({"no_value_yet": ["price"], "you_can_write": ["price"]} if i == 3 else {}))
+                                                   for i in range(count)], "latest_change": 9}
+
+
+def test_a_large_state_keeps_what_matters():
+    small = big_state(5)
+    assert json.loads(work._fit(small)) == small
+    for count in (100, 3000):
+        text = work._fit(big_state(count), {"O-1", None})
+        state = json.loads(text)
+        shown = [o["object"] for o in state["objects"]]
+        assert len(text) <= work.MAX_RESULT and state["latest_change"] == 9
+        assert shown[:2] == ["O-1", "O-3"] and shown[-1] == f"O-{count - 1}"  # changed, unfinished, newest
+        names = state["older_objects_only_by_name"]["Offer"]
+        assert "O-0" not in shown and (names[-1] == "O-0" or names[-1].endswith("older ones"))
+        assert not set(names) & set(shown)
+    changes = [{"number": i, "what": "changed", "object": f"O-{i}", "note": "y" * 100} for i in range(500)]
+    kept = json.loads(work._latest(changes))
+    assert kept[-1]["object"] == "O-499" and "earlier changes" in kept[0] and json.loads(work._latest(changes[:3])) == changes[:3]
+    huge = json.loads(json.dumps(big_state(2)))
+    huge["objects"][1]["values"]["note"] = "z" * 60000
+    assert json.loads(work._fit(huge))["older_objects_only_by_name"] == {"Offer": ["O-1"]}
 
 
 async def test_a_model_that_goes_wrong(worker, daemon):
@@ -465,7 +750,7 @@ async def test_a_change_during_an_outage_is_not_lost(worker, daemon, monkeypatch
 
     class End(Exception):
         pass
-    w = worker(work.ModelUnavailable("down"), {"content": "First."}, work.ModelUnavailable("down"), {"content": "Second."}, End())
+    w = worker(work.ModelUnavailable("down"), {"content": "NOTHING TO DO"}, work.ModelUnavailable("down"), {"content": "Nothing to do."}, End())
     real = w._ask
 
     async def ask_and_change(tool, arguments):

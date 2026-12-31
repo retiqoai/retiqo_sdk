@@ -2,6 +2,28 @@
 
 # Changelog
 
+## 0.6.1
+
+### Fixed
+
+- **`retiqo-agent work` no longer gets stuck when a model only talks.** If a model describes what should be done, or claims to
+  have done it, without calling an action, it has to answer in a fixed form from then on: the reason, the action and its
+  arguments, as JSON that the server holds it to. If it still does nothing although a value of its role is missing, it looks again up to three times within three minutes, also when nothing has changed. The model is also told by name
+  which values of its role are still missing, and what those objects say.
+- **A job in several steps is finished:** if a contract wants two values from a role, such as findings and then a decision, a
+  small model may write the first one and stop. Now it is told what is still missing in the objects that it has just written to.
+- `retiqo-agent work` says why the agent is not in the execution, for example because it is not open yet or runs another version
+  of the contract. Until now it waited without a word.
+- **A model that repeats itself without end is stopped.** One answer has at most 4,000 tokens (`--max-tokens`). An answer that
+  takes longer than 30 seconds is shown, with its length.
+- **Large records:** a state of more than 24,000 characters was cut off at the end, where the newest objects are. Now the
+  model sees what has changed, what still lacks a value of its role and the newest objects as they are, and the names of the
+  others, which it can look up.
+- **Almost right is refused:** a contract looks for a value such as `APPROVE` letter by letter. If a model writes
+  `APPROVE: all sites are fine` or `approve`, the host would not count it. Now the agent says so at once, and writes nothing.
+- `retiqo-agent setup` with the file of another role no longer changes an agent that is there already. It asks for a name of
+  its own (`--agent`).
+
 ## 0.6.0
 
 ### Added

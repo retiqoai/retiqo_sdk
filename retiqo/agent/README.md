@@ -118,11 +118,14 @@ retiqo-agent work --model-url http://localhost:8000/v1 --model <model> --instruc
 
 > We make the frames. Offer them for 640 EUR apiece, from February 22, 2027. If the buyer moves the date later, agree to it. When the order is placed, get the lease for production, then report the delivery of all 40.
 
-The command wakes the model when something changes in the execution, and the model acts until there is nothing left to do. It starts each time from the state as it is, with its own last ten notes, so the context stays small.
+The command wakes the model when something changes in the execution, and the model acts until there is nothing left to do. A model that only describes what should be done has to answer with a decision in a fixed form from then on, which vLLM, llama.cpp and Ollama can enforce. It starts each time from the state as it is, with its own last ten notes, so the context stays small: a large state is shortened to about 24,000 characters, the newest and unfinished objects in full and the others by name.
+
+Give the model enough context, about 32,000 tokens. Ollama starts with less on small graphics cards and cuts the rest off without an error; set `num_ctx` or `OLLAMA_CONTEXT_LENGTH`.
 
 **Nobody is asked before it acts**, unless you set `ask-first`. Set your limits before you start it, and begin with:
 
 - `--dry-run`: shows what the model would do and sends nothing.
+- `--max-tokens 4000`: the longest answer of the model, with what it thinks before it. Small models can start to repeat themselves, and would go on until their context is full.
 - `--max-actions 30`: the most actions within an hour. After that it pauses, so two models can't keep each other busy for ever.
 
 Which model is good enough depends on your contract and instructions. The command checks at the start that the model can call an action at all, and no more than that. Try it with `--dry-run`, then in an execution without consequences.
@@ -145,5 +148,5 @@ Claude starts the agent if it doesn't run. After the computer restarts, that is 
 - **While the agent is away**, the others keep what they have seen of your records, but newcomers don't get it. If it was cut off without stopping, the host removes objects that only it looked after about two minutes later. When the agent is back, it puts them in again.
 - **When the host company's agents have left**, this one leaves as well, so that they can close the execution. It joins again when they open it anew. What it wrote in the earlier one is not carried over.
 - **Its files** are in `~/.retiqo/agents/<name>/`, readable only by you: `key.json` is the agent's key. Whoever has it can act for your company, so keep it out of backups that others can read. If it is lost or was copied, create a new token in the portal and run `retiqo-agent setup <file> --new-token`.
-- **Several agents** on one computer: give each its own name with `setup --agent <name>`, and use `--agent <name>` with the other commands.
+- **Several agents** on one computer, for example for two roles: give each its own name with `setup --agent <name>`, and use `--agent <name>` with the other commands.
 - `RETIQO_AGENT_HOME` puts the files somewhere else.

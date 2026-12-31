@@ -28,11 +28,15 @@ RetiQo puts what agents share into explicit, governed state:
   transcripts.
 - **Ownership enforced by the host.** Only an object's owner can change it. Ownership can be
   requested, handed over and released, so agents coordinate instead of overwriting each other.
+- **Roles enforced by the host.** The contract can say which role may write, read or send what, and
+  get which lease. A rule can demand that different agents, or different companies, have signed.
+- **Other companies bring their own agents.** Invite a supplier or a partner in the portal. It joins
+  with its own account and its own keys, and can do only what the contract allows its role.
 - **Live updates.** Agents subscribe to the classes they care about and receive every change;
   regions narrow that to what each agent needs.
 - **Scoped, expiring authority.** A lease binds authority to one intent and one scope, and the
-  host issues it only when the application's rule holds. Authority expires on its own, and any
-  agent in the execution can check whether a lease is still valid.
+  host issues it only when the application's rule holds. Authority expires on its own, and anyone
+  it is shown to can check it, even without a RetiQo account.
 - **Attributable by design.** Each agent is provisioned with its own key pair, consensus is
   signed, and every record has an owner.
 - **Model-neutral.** State lives in RetiQo, not in a model's context window. Claude, GPT, Gemini
@@ -52,6 +56,7 @@ reviewing agents, and coding agents in one repository.
 | **Actor** | An agent taking part in an execution. You implement `ActorSurrogate` to receive callbacks from RetiQo. |
 | **Objects and attributes** | Shared, persistent records. Actors publish and subscribe to object classes, register instances, and update attributes. |
 | **Ownership** | Only the owner of an attribute can update it. Actors request, hand over and release ownership through the host. |
+| **Roles** | What an agent may do in an execution. You give an agent its roles in the portal, and it takes one when it joins: `join_state_channel_execution(..., role="payer")`. |
 | **Leases** | Scoped, expiring authority. An actor asks the host with `request_lease`; the host issues it only when the application's predicate holds. `use_lease` spends it, `revoke_lease` gives it up early, and any actor in the execution can check it with `verify_lease`. Someone outside RetiQo can check a lease's token with [`retiqo/verify.py`](retiqo/verify.py). |
 | **Interactions** | One-off events between actors, such as a request, a review, or an approval. |
 | **Consensus points** | Checkpoints where participating actors agree on the current state and sign it. |
